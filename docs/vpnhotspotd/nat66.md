@@ -261,47 +261,52 @@ lease is released, so a later lease for the same source tries the exact bind
 again. Sources whose exact bind succeeds, or fails with any other error, keep
 the behavior above.
 
-The raw socket is created on the first fallback, shared through a weak
-reference in the registry, and closed when the last raw-reply entry is released.
-Creation runs outside the registry lock because Bionic's `connect()` makes a
-blocking fwmarkd request
-([`netdClientConnect`](https://android.googlesource.com/platform/system/netd/+/android-17.0.0_r1/client/NetdClient.cpp#150)).
-After relocking, the creator uses an entry or shared socket that a concurrent
-acquirer installed meanwhile, and its own unused socket closes on drop. Setup,
-in order:
+The raw socket is created on the first fallback under the registry lock, shared
+through a weak reference in the registry, and closed when the last raw-reply
+entry is released. Every setup call is a nonblocking socket syscall: Bionic's
+netd client hooks only `accept4`, `connect`, `socket`, and, when
+`ro.vendor.redirect_socket_calls` is true, the send calls
+([Android 10](https://android.googlesource.com/platform/system/netd/+/android-10.0.0_r1/client/NetdClient.cpp#316),
+[Android 17](https://android.googlesource.com/platform/system/netd/+/android-17.0.0_r1/client/NetdClient.cpp#413)).
+The setup never calls `connect`, so it makes no fwmarkd request and keeps the
+exact daemon mark. The `socket` hook contacts fwmarkd only for a process network
+the daemon never sets. Setup, in order:
 
-- `socket(AF_INET6, SOCK_RAW, IPPROTO_UDP)` with the daemon `SO_MARK`, so
-  replies route through the same reply-mark rules as the exact reply socket;
+- `socket(AF_INET6, SOCK_RAW, IPPROTO_UDP)`;
+- a one-instruction classic BPF socket filter, `ret #0`, attached with
+  `SO_ATTACH_FILTER`. Raw IPv6 delivery runs the socket filter before queueing
+  ([`rawv6_rcv_skb`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/raw.c#352),
+  [`sock_queue_rcv_skb_reason`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/sock.c#516)),
+  and a zero accepted length drops the datagram
+  ([`sk_filter_trim_cap`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/filter.c#155)),
+  so the send-only socket never holds received data. Linux 4.4 has the same
+  order and drop
+  ([`sock_queue_rcv_skb`](https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.4-p/net/core/sock.c#447),
+  [`sk_filter_trim_cap`](https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.4-p/net/core/filter.c#67)).
+  Attaching a filter to the daemon's own socket needs no capability
+  ([`sock_setsockopt`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/sock.c#1292))
+  and only the socket `setopt` permission the daemon already uses;
+- the daemon `SO_MARK`, so replies route through the same reply-mark rules as
+  the exact reply socket;
 - `IPV6_TRANSPARENT`, which lets each send's `IPV6_PKTINFO` name the non-local
   original destination as the source
   ([`ip6_datagram_send_ctl`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/datagram.c#826));
-- `bind([::1])`, then `connect([ff0e::])`. An unconnected raw UDP socket receives
-  a copy of every locally delivered UDP datagram. A connected raw socket matches
-  only datagrams whose source is its peer
-  ([`raw_v6_match`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/raw.c#71)),
-  and the kernel drops multicast-source packets before raw delivery
-  ([`ip6_rcv_core`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/ip6_input.c#253)).
-  `ff0e::` is the reserved, never-assigned global-scope group of RFC 4291
-  section 2.7.1, so the socket never receives a datagram or an ICMP error.
-  Connect needs a route
-  ([`__ip6_datagram_connect`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/datagram.c#253)).
-  `ff0e::` uses the kernel's per-interface `ff00::/8` multicast route in the
-  `local` table
-  ([`addrconf_add_mroute`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/addrconf.c#2512)),
-  which Android's rule 0 reaches before any fwmark rule. The RFC 6666 discard
-  prefix `100::/64` does not work: before Android's unreachable rule, the reply
-  mark reaches only the `local` table and `local_network`, neither routes it,
-  and connect fails with `ENETUNREACH`. Binding the always-local `::1` fixes the
-  connect source, so connect needs neither multicast source selection on the
-  route's interface nor the Linux 5.11.14 non-local raw bind that ICMP depends
-  on;
-- the daemon `SO_MARK` again, because fwmarkd's `ON_CONNECT` writes the
-  caller's permission bits into the mark, turning `0x00030063` into
-  `0x000f0063` for root
-  ([`FwmarkServer.cpp`](https://android.googlesource.com/platform/system/netd/+/android-10.0.0_r1/server/FwmarkServer.cpp#310),
-  [`FwmarkServer.cpp`](https://android.googlesource.com/platform/system/netd/+/android-17.0.0_r1/server/FwmarkServer.cpp#314));
-- one nonblocking drain of the copies queued between socket creation and
-  connect, because socket creation already hashes a raw socket for receive
+- `bind([::1])`, which needs no route and no non-local bind support. An unbound
+  raw UDP socket matches every locally delivered UDP datagram, and each match is
+  cloned, checksum-verified, run through the cgroup ingress program, and only
+  then dropped by the filter
+  ([`raw_v6_match`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/raw.c#67),
+  [`ipv6_raw_deliver`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/raw.c#160),
+  [`sk_filter_trim_cap`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/filter.c#138)).
+  Bound to `::1`, the socket matches only UDP addressed to `::1` and, because
+  `IPV6_MULTICAST_ALL` defaults on
+  ([`inet6_create`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/af_inet6.c#224),
+  [`inet6_mc_check`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/mcast.c#643)),
+  multicast UDP. Those low-rate local and multicast datagrams still pay the
+  clone and filter cost; NAT66 client and upstream traffic does not match. The
+  bound address is never a reply source because every send names its source;
+- one nonblocking drain of the copies queued between socket creation and the
+  filter, because socket creation already hashes a raw socket for receive
   ([`inet6_create`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/af_inet6.c#256)).
   Those copies arrived before `IPV6_CHECKSUM` was set, so the kernel marked them
   checksum-verified

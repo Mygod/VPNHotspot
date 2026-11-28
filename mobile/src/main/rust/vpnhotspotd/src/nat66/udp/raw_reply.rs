@@ -6,23 +6,18 @@ use std::os::fd::AsRawFd;
 use libc::{c_int, c_void, socklen_t, IPPROTO_IPV6, IPV6_CHECKSUM};
 use nix::errno::Errno;
 use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags, SockaddrIn6};
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use socket2::{Domain, Protocol, SockAddr, SockFilter, Socket, Type};
 
 use vpnhotspotd::shared::udp_wire::{kernel_checksum_udp_header, UDP_CHECKSUM_OFFSET};
 
-/// Connected peer that keeps the send-only raw socket from receiving. `raw_v6_match` drops every
-/// datagram whose source differs from the connected peer
-/// (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/raw.c#71),
-/// and `ip6_rcv_core` drops multicast sources before raw delivery
-/// (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/ip6_input.c#253).
-/// RFC 4291 section 2.7.1 reserves the group-ID-zero `ff0e::` and never assigns it, and global scope
-/// needs no scope ID. Connect requires a route
-/// (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/datagram.c#253):
-/// the kernel installs one `ff00::/8` multicast route per IPv6 interface in the `local` table
-/// (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/addrconf.c#2512),
-/// which rule 0 consults before any fwmark rule. A unicast discard peer such as RFC 6666 `100::/64`
-/// has no route under the daemon reply mark, so connecting to it fails with `ENETUNREACH`.
-const DISCARD_PEER: Ipv6Addr = Ipv6Addr::new(0xff0e, 0, 0, 0, 0, 0, 0, 0);
+/// Classic BPF `BPF_RET | BPF_K` with `k = 0`, which accepts zero bytes of every packet
+/// (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/include/uapi/linux/bpf_common.h#13).
+/// The socket filter runs before a raw datagram is queued and turns a zero length into a drop
+/// (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/sock.c#522,
+/// https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/filter.c#155),
+/// so the send-only socket never holds received data. Unlike a connected peer, it needs neither a
+/// route nor Bionic's connect hook, which makes a blocking fwmarkd request.
+const DROP_ALL: [SockFilter; 1] = [SockFilter::new(0x06, 0, 0, 0)];
 
 /// Send-only raw IPv6 UDP socket for downstream replies whose exact reply-source bind found the
 /// port in use. It needs no port bind: the daemon writes the UDP header, `IPV6_PKTINFO` names the
@@ -33,28 +28,25 @@ pub(super) struct RawReplySocket(Socket);
 impl RawReplySocket {
     pub(super) fn new(mark: u32) -> io::Result<Self> {
         let socket = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::UDP))?;
+        socket.attach_filter(&DROP_ALL)?;
         socket.set_mark(mark)?;
         // Lets IPV6_PKTINFO name a non-local source
         // (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/datagram.c#826).
         socket.set_ip_transparent_v6(true)?;
-        // Binding the always-local loopback address fixes the connect source, so connect needs neither
-        // multicast source selection on the route's interface nor kernel support for non-local raw binds.
+        // An unbound raw socket gets a clone of every locally delivered UDP datagram, which the filter
+        // would still have to checksum and drop. Bound to the always-local loopback address, it matches
+        // only datagrams addressed to ::1 or to a multicast group
+        // (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/raw.c#79).
         socket.bind(&SockAddr::from(SocketAddrV6::new(
             Ipv6Addr::LOCALHOST,
             0,
             0,
             0,
         )))?;
-        socket.connect(&SockAddr::from(SocketAddrV6::new(DISCARD_PEER, 0, 0, 0)))?;
-        // Bionic's connect() asks fwmarkd for ON_CONNECT, which writes the caller's permission bits into
-        // SO_MARK (https://android.googlesource.com/platform/system/netd/+/android-10.0.0_r1/server/FwmarkServer.cpp#310,
-        // https://android.googlesource.com/platform/system/netd/+/android-17.0.0_r1/server/FwmarkServer.cpp#314),
-        // so restore the exact daemon reply mark.
-        socket.set_mark(mark)?;
         socket.set_nonblocking(true)?;
         // Raw sockets receive from creation
         // (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/af_inet6.c#256),
-        // so discard copies queued before connect. Without IPV6_CHECKSUM those copies were marked
+        // so discard copies queued before the filter. Without IPV6_CHECKSUM those copies were marked
         // checksum-verified on arrival, so EAGAIN here means empty rather than a dropped bad checksum.
         loop {
             match socket.recv(&mut []) {

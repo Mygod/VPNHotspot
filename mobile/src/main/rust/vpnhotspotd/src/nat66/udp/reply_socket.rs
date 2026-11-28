@@ -100,24 +100,11 @@ impl ReplySocketLease {
         let raw = match state.raw.upgrade() {
             Some(raw) => raw,
             None => {
-                // Creation connects through Bionic's blocking fwmarkd request, so it runs unlocked.
-                drop(state);
-                let created = Arc::new(
+                let raw = Arc::new(
                     RawReplySocket::new(self.pool.mark).map_err(SendResponseError::RawSocket)?,
                 );
-                state = self.pool.lock_state()?;
-                // A concurrent acquirer may have initialized this entry or the shared socket meanwhile;
-                // an unused new socket closes when dropped.
-                if let Some(socket) = entry.socket.get() {
-                    return Ok(socket);
-                }
-                match state.raw.upgrade() {
-                    Some(raw) => raw,
-                    None => {
-                        state.raw = Arc::downgrade(&created);
-                        created
-                    }
-                }
+                state.raw = Arc::downgrade(&raw);
+                raw
             }
         };
         entry
