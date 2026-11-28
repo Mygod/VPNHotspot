@@ -13,6 +13,7 @@ use vpnhotspotd::shared::model::{
     has_client_scoped_ipv6_nat_demand, should_disable_uncommitted_ipv6_nat, Ipv6NatPorts,
     SessionConfig, SessionPorts,
 };
+use vpnhotspotd::shared::nat66_counter::Nat66Counters;
 use vpnhotspotd::shared::protocol::{daemon_io_error_report_with_details, IoResultReportExt};
 
 /// What [`Session::next_event`] woke for.
@@ -26,6 +27,10 @@ pub(crate) struct Session {
     config: Arc<Mutex<SessionConfig>>,
     dns: dns::Runtime,
     nat66: Option<nat66::Runtime>,
+    /// Counter store of a NAT66 runtime that releasing its last listener stopped. The next
+    /// traffic counter read returns its final counters once and drops it, as removed per-MAC
+    /// sources are retired, because that asynchronous stop has no preceding app counter read.
+    retired_nat66_counters: Option<Nat66Counters>,
     nat66_resources: nat66::ProcessResources,
     routing: routing::Runtime,
     downstream_ipv4: DownstreamIpv4,
@@ -113,6 +118,7 @@ impl Session {
             config: shared,
             dns,
             nat66,
+            retired_nat66_counters: None,
             nat66_resources,
             routing,
             downstream_ipv4,
@@ -283,6 +289,7 @@ impl Session {
             self.dns.retain_ports(&committed_ports.dns);
             self.config.lock().await.ipv6_nat = None;
             if let Some(nat66) = self.nat66.take() {
+                self.retired_nat66_counters = Some(nat66.counter_store());
                 nat66
                     .stop(self.routing.request_connection(), &snapshot, true)
                     .await;
@@ -307,11 +314,18 @@ impl Session {
     }
 
     pub(crate) async fn traffic_counters(
-        &self,
+        &mut self,
     ) -> Vec<vpnhotspotd::shared::proto::daemon::TrafficCounter> {
         let mut counters = self.dns.counters().await;
         if let Some(nat66) = self.nat66.as_ref() {
             counters.extend(nat66.traffic_counters().await);
+        }
+        if let Some(retired) = self.retired_nat66_counters.take() {
+            let downstream = self.config.lock().await.downstream.clone();
+            match retired.counters(&downstream, []) {
+                Ok(retired) => counters.extend(retired),
+                Err(e) => report::io("nat66.counter", e),
+            }
         }
         counters
     }

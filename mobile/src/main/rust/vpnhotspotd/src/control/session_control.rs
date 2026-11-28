@@ -194,7 +194,7 @@ async fn handle_session_command(session: &mut Option<Session>, command: SessionC
             false
         }
         SessionCommand::ReadCounters { reply } => {
-            if let Some(session) = session.as_ref() {
+            if let Some(session) = session.as_mut() {
                 let _ = reply.send(SessionCounterSnapshot {
                     config: session.config_snapshot().await,
                     counters: session.traffic_counters().await,

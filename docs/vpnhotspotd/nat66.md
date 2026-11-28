@@ -232,6 +232,10 @@ commits no NAT66 capability. The session then disables NAT66 the way
 - it publishes `ipv6_nat` as unset in the shared config;
 - it stops the NAT66 runtime. That drops the ICMP Echo registration, ends the
   RA task, and withdraws the advertised gateway prefix with a zero-lifetime RA.
+  The session first keeps the runtime's counter store. The next traffic counter
+  read returns its final TCP, UDP, and ICMPv6 counters once and drops it, as
+  removed per-MAC sources are retired. This asynchronous stop has no preceding
+  app counter read to flush them.
 
 Otherwise the RA task would keep advertising a gateway whose address and
 interception were withdrawn. NAT66 then stays disabled for the rest of the

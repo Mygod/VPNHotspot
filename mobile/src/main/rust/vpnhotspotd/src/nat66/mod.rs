@@ -390,6 +390,12 @@ impl Runtime {
         self.config_changed.notify_one();
     }
 
+    /// The runtime's counter store, which TCP, UDP, and ICMPv6 flows keep updating through
+    /// clones, so a holder can read final counters after the runtime stops.
+    pub(crate) fn counter_store(&self) -> Nat66Counters {
+        self.counters.clone()
+    }
+
     pub(crate) async fn traffic_counters(&self) -> Vec<daemon::TrafficCounter> {
         let config = self.shared.lock().await;
         let mut active = Vec::new();

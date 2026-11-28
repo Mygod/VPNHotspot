@@ -213,6 +213,13 @@ IPC round trip. After the last MAC leaves, Routing skips its stop-time read and
 polling stops once no recorder entries or clients remain, so a generation that
 late in-flight work starts after the read following that replacement is lost
 when the session stops.
+
+One exception keeps a store past its runtime. When the session disables NAT66
+because its last NAT66 listener was released after a terminal listener error,
+it keeps the NAT66 counter store. The next read reports every remaining
+generation's final counters once and drops the store, ending those generations.
+That release is asynchronous, so no app read precedes it. Counts that in-flight
+NAT66 work adds after that read are lost.
 The control path enqueues counter reads while holding the session control slot.
 Stop and Clean take the same slot before enqueuing stop, so any read that has
 observed the session as active is ordered in the session owner before a later
