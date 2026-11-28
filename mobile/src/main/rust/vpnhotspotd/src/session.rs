@@ -207,14 +207,17 @@ impl Session {
         Ok(())
     }
 
-    /// Waits for a phone IPv6 address notification or a closed listener. Both waits are cancel-safe,
-    /// a netlink event receive and a `Notify`, so the session owner races this against its commands
-    /// and applies the event once the wait has won, with [`Self::refresh_local_ipv6`] or the
-    /// listener release. Each wait borrows only the field it needs, so both can be pending at once.
+    /// Waits for a phone IPv6 address notification or a closed listener. Every wait is cancel-safe,
+    /// a netlink event receive or a `Notify`, so the session owner races this against its commands
+    /// and applies the event once the wait has won, with [`Self::refresh_local_ipv6`] or
+    /// [`Self::release_closed_listeners`]. Each wait borrows only the field it needs, so all of them
+    /// can be pending at once.
     pub(crate) async fn next_event(&mut self) -> SessionEvent {
+        let dns = &self.dns;
         let nat66 = self.nat66.as_ref();
         select! {
             changed = self.routing.local_ipv6_changed() => SessionEvent::LocalIpv6Changed(changed),
+            _ = dns.listener_closed() => SessionEvent::ListenerClosed,
             _ = async {
                 match nat66 {
                     Some(nat66) => nat66.listener_closed().await,
@@ -229,14 +232,16 @@ impl Session {
         self.routing.refresh_local_ipv6(&config, changed).await;
     }
 
-    /// Withdraws routing for NAT66 listeners whose loop ended on a terminal error, reconciling the
-    /// current config against the remaining listeners like a replacement that commits fewer ports.
-    /// The next replacement starts a new listener for the affected MAC.
-    pub(crate) async fn release_closed_nat66_listeners(&mut self) {
-        let Some(nat66) = self.nat66.as_mut() else {
-            return;
-        };
-        if !nat66.release_closed_listeners() {
+    /// Withdraws routing for DNS and NAT66 listeners whose loop ended on a terminal error,
+    /// reconciling the current config against the remaining listeners like a replacement that
+    /// commits fewer ports. The next replacement starts a new listener for the affected MAC.
+    pub(crate) async fn release_closed_listeners(&mut self) {
+        let dns_released = self.dns.release_closed_listeners();
+        let nat66_released = self
+            .nat66
+            .as_mut()
+            .is_some_and(|nat66| nat66.release_closed_listeners());
+        if !dns_released && !nat66_released {
             return;
         }
         let current = self.config.lock().await;
@@ -260,7 +265,7 @@ impl Session {
             Err(e) => report::report_for(
                 Some(self.call_id),
                 daemon_io_error_report_with_details(
-                    "session.release_nat66_listener",
+                    "session.release_listener",
                     e,
                     [("downstream", current.downstream.clone())],
                 ),

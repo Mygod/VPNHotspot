@@ -127,15 +127,29 @@ are:
 - descriptor or memory exhaustion: `EMFILE`, `ENFILE`, or `ENOMEM`;
 - an LSM denial: `EACCES` or `EPERM`.
 
-On such an error the TCP loop reports `dns.tcp_accept` once and exits. TCP DNS
-for that client then stops: its redirect targets a released port until the
-client leaves the session or the session stops. Its UDP DNS listener is
-unaffected. `EMFILE` is per process, so it can end every TCP DNS listener at
-once.
+On such an error the TCP loop reports `dns.tcp_accept` once, including the
+`SO_ACCEPTCONN` read (or its error) as `so_acceptconn`, and exits. `EMFILE` is
+per process, so it can end every TCP DNS listener at once.
 
 The UDP loop ends the same way on `EACCES` or `EPERM` from a receive, an LSM
-denial that leaves the datagram queued, and reports `dns.udp_recv` once. UDP
-DNS for that client then stops in the same way, and its TCP DNS listener is
-unaffected. Other UDP receive errors consume their datagram, so they are
-reported and the loop keeps receiving. NAT66 listeners share this
-classification.
+denial that leaves the datagram queued, and reports `dns.udp_recv` once. Other
+UDP receive errors consume their datagram, so they are reported and the loop
+keeps receiving. NAT66 listeners share this classification.
+
+An ending loop cancels its own listener token and wakes the DNS runtime's
+listener-closed `Notify`. The session-control task, which already orders
+replacement, counter reads, and stop, waits on it. It drops every DNS listener
+runtime whose token is cancelled and reconciles routing without those ports.
+That deletes the MAC/protocol redirect and its direct-port guard; see
+[routing](routing.md#closed-daemon-listener-withdrawal). The same ordering and
+race rules as the [NAT66 release](nat66.md#tcp) apply. A client removed in the
+meantime leaves nothing to release, and a newer listener for the same MAC has
+a fresh token.
+
+DNS over that protocol for that client then stops. Its queries to the gateway
+hit the gateway DNS denial rules and are rejected, not redirected to a released
+port, and the interface-wide direct-port `REJECT` no longer catches an unrelated
+socket that later gets that port. The other protocol's DNS listener is
+unaffected. The next replacement (any client or config update from the app)
+starts a new listener for that MAC/protocol through the same path that retries a
+failed listener start.

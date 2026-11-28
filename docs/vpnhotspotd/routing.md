@@ -761,14 +761,29 @@ grow, so the daemon caps neither the set nor the rule count.
 
 ### Closed Daemon Listener Withdrawal
 
-Trigger: a committed NAT66 listener loop ends on a terminal error. For TCP that
-is an accept error: the socket no longer listens, or descriptor or memory
-exhaustion or an LSM denial (see [NAT66](nat66.md#tcp)). For UDP it is an LSM
-receive denial (see [NAT66](nat66.md#udp)). The loop marks its listener runtime
+Trigger: a committed DNS or NAT66 listener loop ends on a terminal error. For
+TCP that is an accept error: the socket no longer listens, or descriptor or
+memory exhaustion or an LSM denial. For UDP it is an LSM receive denial (see
+[Errors](errors.md#tcp-accept-loops)). The loop marks its listener runtime
 closed and wakes the session-control task. That task, in the same order as
 replacement and stop, releases the runtime and reconciles routing from the
-current config with that MAC/protocol port removed from the committed NAT66
-ports. Nothing is added. The reconcile deletes:
+current config with that MAC/protocol port removed from the committed DNS or
+NAT66 ports. Nothing is added.
+
+For a DNS listener, the reconcile deletes that MAC/protocol's
+[redirect and direct-port guard](#ipv4-dns-redirect):
+
+- `iptables -t nat -D vpnhotspot_dns_nat -i <downstream> -p <tcp|udp> -m mac --mac-source <mac> -d <downstream-ipv4> --dport 53 -j DNAT --to-destination :<released-port>`
+- `iptables -t filter -D vpnhotspot_dns_input -i <downstream> -p <tcp|udp> -d <downstream-ipv4> --dport <released-port> -m conntrack --ctorigdst <downstream-ipv4> --ctorigdstport 53 -j RETURN`
+- `iptables -t filter -D vpnhotspot_dns_input -p <tcp|udp> --dport <released-port> -j REJECT --reject-with <tcp-reset|icmp-port-unreachable>`
+
+That client's DNS over that protocol then reaches the
+[gateway DNS denial](#ipv4-gateway-dns-denial) rules and is rejected. The
+interface-wide direct-port `REJECT` no longer applies to an unrelated socket that
+the kernel later gives the released port. Other DNS state is per session and
+unchanged.
+
+For a NAT66 listener, the reconcile deletes:
 
 - that MAC/protocol listener rule:
   `ip6tables -t mangle -D vpnhotspot_v6_protocols -i <downstream> -p <tcp|udp> -m mac --mac-source <mac> -j TPROXY --on-ip ::1 --on-port <released-port>`,
@@ -789,7 +804,7 @@ stop retries it. The next replacement re-adds the MAC/protocol rule with a new
 listener port. The rules are the same deterministic rules as above, so normal
 stop and Clean need no extra handling. If the process dies between the loop
 exit and the reconcile, the stale rule targets a released port until Clean
-flushes the NAT66 chains.
+flushes the DNS or NAT66 chains.
 
 ### NAT66 ICMPv6 Control Returns
 

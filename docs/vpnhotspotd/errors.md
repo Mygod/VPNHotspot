@@ -154,19 +154,19 @@ A terminal error is reported once, and then the loop exits and closes the
 listener. Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with
 the downstream, MAC, and listener port. A terminal `nat66.tcp_accept` report
 also carries the listener-state diagnostics described in [NAT66](nat66.md#tcp).
-After a terminal DNS error the MAC keeps its committed capability, so its TCP
-DNS redirect targets a released port until the client leaves the session or the
-session stops; its UDP DNS listener is unaffected. After a terminal NAT66 error
-the session releases the listener and withdraws its TPROXY rule, and the next
-replacement starts a new listener.
+The `dns.tcp_accept` report also carries the `SO_ACCEPTCONN` read as
+`so_acceptconn`. After a terminal error the session releases the listener and
+withdraws its routing: the DNS redirect and direct-port guard, or the NAT66
+TPROXY rule. The next replacement then starts a new listener, and the other
+protocol's listener for that MAC is unaffected.
 
 The DNS and NAT66 UDP listener loops end the same way on `EACCES` or `EPERM`
 from a receive. The LSM `socket_recvmsg` hook runs before the protocol receive,
 so a denial leaves the datagram queued and readable. Every other UDP receive
 error dequeues its datagram or returns a pending `SO_ERROR` that the read
 clears. Those are reported and retried as before. The reports are
-`dns.udp_recv` or `nat66.udp_recv`, with the MAC. A terminal NAT66 UDP error goes
-through the same release path as a terminal NAT66 TCP error.
+`dns.udp_recv` or `nat66.udp_recv`, with the MAC. A terminal UDP error goes
+through the same release path as a terminal TCP error.
 
 ## Best-Effort Cleanup
 
