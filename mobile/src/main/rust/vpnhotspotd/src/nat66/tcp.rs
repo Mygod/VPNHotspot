@@ -18,6 +18,7 @@ use crate::dns::{self, DNS_PORT};
 use crate::report;
 use crate::socket::{is_connection_closed, is_route_unreachable};
 use crate::upstream::{connect_tcp, is_selected_network_missing, UpstreamConnectError};
+use vpnhotspotd::shared::listener_error::AcceptError;
 use vpnhotspotd::shared::model::{
     mac_string, select_upstream_network, SelectedNetwork, SessionConfig,
 };
@@ -76,10 +77,8 @@ pub(super) fn spawn_loop(
                             if stop.is_cancelled() {
                                 break;
                             }
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                            ) {
+                            let class = AcceptError::classify(&e);
+                            if class == AcceptError::Transient {
                                 continue;
                             }
                             let mut details = vec![
@@ -87,31 +86,22 @@ pub(super) fn spawn_loop(
                                 ("mac", mac_string(&mac)),
                                 ("port", port.to_string()),
                             ];
-                            // The kernel returns EINVAL once the socket has left TCP_LISTEN, and a
-                            // closed socket polls EPOLLHUP, which Tokio keeps reporting as
-                            // readable, so the error would repeat without waiting. Bionic's
-                            // accept4 can also fail one accepted connection with an fwmarkd
-                            // error, so only a socket that no longer reads as listening releases
-                            // the listener.
-                            let listening = (e.kind() == io::ErrorKind::InvalidInput)
-                                .then(|| SockRef::from(&listener).is_listener());
-                            let terminal = listening
-                                .as_ref()
-                                .is_some_and(|listening| !matches!(listening, Ok(true)));
-                            match listening {
-                                Some(Ok(true)) => details.push(("so_acceptconn", true.to_string())),
-                                Some(listening) => details.extend(tproxy::closed_listener_details(
+                            let listening = SockRef::from(&listener).is_listener();
+                            let terminal = class.ends_loop(&listening);
+                            if terminal {
+                                details.extend(tproxy::listener_state_details(
                                     &listener,
                                     listening,
                                     created,
                                     &created_cookie,
-                                )),
-                                None => {}
+                                ));
+                            } else if class == AcceptError::NotListening {
+                                details.push(("so_acceptconn", true.to_string()));
                             }
                             report::io_with_details("nat66.tcp_accept", e, details);
                             if terminal {
                                 // A cancelled token still held by the client runtime tells the
-                                // session owner this listener is gone, so it drops the runtime
+                                // session owner this listener is done, so it drops the runtime
                                 // and withdraws the TPROXY rule. Accepted connections end with
                                 // it, as when the client loses TCP capability.
                                 stop.cancel();

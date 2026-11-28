@@ -20,6 +20,7 @@ use crate::{
     socket::{is_kernel_icmp_error, is_route_unreachable},
 };
 use vpnhotspotd::shared::icmp_nat::{is_special_destination, nat66_hop_limit, Nat66HopLimit};
+use vpnhotspotd::shared::listener_error::is_persistent_receive_error;
 use vpnhotspotd::shared::model::{
     mac_string, select_upstream_network, SelectedNetwork, SessionConfig,
 };
@@ -113,7 +114,7 @@ pub(crate) fn spawn_loop(
                     }
                 }
             };
-        loop {
+        'listener: loop {
             while let Ok(event) = association_event_rx.try_recv() {
                 handle_association_event(&mut associations, event);
             }
@@ -469,7 +470,15 @@ pub(crate) fn spawn_loop(
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                             Err(e) => {
-                                report::io("nat66.udp_recv", e);
+                                let terminal = is_persistent_receive_error(&e);
+                                report::io_with_details(
+                                    "nat66.udp_recv",
+                                    e,
+                                    [("mac", mac_string(&mac))],
+                                );
+                                if terminal {
+                                    break 'listener;
+                                }
                                 break;
                             }
                         }

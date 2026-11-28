@@ -118,10 +118,24 @@ capability. If a listener was staged but routing did not commit the matching
 MAC redirect and direct-port guard, the staged listener is cancelled before the
 session publishes committed capabilities. A TCP listener accept failure after
 cancellation is treated as teardown; transient active-listener accept failures
-are retried. An `EINVAL` accept failure means the listener socket has left
-`TCP_LISTEN` and can never accept again, so the loop reports `dns.tcp_accept`
-once and exits instead of spinning on the closed socket's persistent readiness.
-That MAC's TCP DNS redirect then targets a released port until the client leaves
-the session or the session stops; its UDP DNS listener is unaffected. NAT66 TCP
-listeners share this classification; see
-[Errors](errors.md#tcp-accept-loops).
+are retried. Some accept errors repeat without waiting, and retrying them would
+spin; [Errors](errors.md#tcp-accept-loops) lists them and explains why. They
+are:
+
+- `EINVAL` once `SO_ACCEPTCONN` no longer reads true, because the socket has
+  left `TCP_LISTEN` and can never accept again;
+- descriptor or memory exhaustion: `EMFILE`, `ENFILE`, or `ENOMEM`;
+- an LSM denial: `EACCES` or `EPERM`.
+
+On such an error the TCP loop reports `dns.tcp_accept` once and exits. TCP DNS
+for that client then stops: its redirect targets a released port until the
+client leaves the session or the session stops. Its UDP DNS listener is
+unaffected. `EMFILE` is per process, so it can end every TCP DNS listener at
+once.
+
+The UDP loop ends the same way on `EACCES` or `EPERM` from a receive, an LSM
+denial that leaves the datagram queued, and reports `dns.udp_recv` once. UDP
+DNS for that client then stops in the same way, and its TCP DNS listener is
+unaffected. Other UDP receive errors consume their datagram, so they are
+reported and the loop keeps receiving. NAT66 listeners share this
+classification.

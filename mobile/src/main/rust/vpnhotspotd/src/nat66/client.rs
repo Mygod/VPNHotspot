@@ -36,8 +36,8 @@ impl ClientRuntime {
         }
     }
 
-    /// Drops the TCP listener runtime if its accept loop cancelled its own stop token after the
-    /// listener left `TCP_LISTEN`, the way `Runtime::retain_ports` drops a capability that routing
+    /// Drops the TCP listener runtime if its accept loop cancelled its own stop token after a
+    /// terminal accept error, the way `Runtime::retain_ports` drops a capability that routing
     /// did not commit, so the next `Runtime::replace_clients` starts a new listener. Owner-side
     /// cancellation always removes the runtime in the same step, so a cancelled token still held
     /// here came from its own loop, and a newer listener for the same MAC is never released.

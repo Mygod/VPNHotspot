@@ -762,7 +762,8 @@ grow, so the daemon caps neither the set nor the rule count.
 ### Closed NAT66 TCP Listener Withdrawal
 
 Trigger: a committed NAT66 TCP listener's accept loop ends on a terminal accept
-error, meaning the socket no longer listens (see [NAT66](nat66.md#tcp)). The
+error: the socket no longer listens, or descriptor or memory exhaustion or an
+LSM denial (see [NAT66](nat66.md#tcp)). The
 loop marks its listener runtime closed and wakes the session-control task. That
 task, in the same order as replacement and stop, releases the runtime and
 reconciles routing from the current config with that MAC's TCP port removed

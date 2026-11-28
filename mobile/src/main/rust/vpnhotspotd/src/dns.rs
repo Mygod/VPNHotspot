@@ -21,6 +21,7 @@ use crate::socket::{
 };
 use vpnhotspotd::shared::dns_counter::DnsCounters;
 use vpnhotspotd::shared::dns_wire;
+use vpnhotspotd::shared::listener_error::{is_persistent_receive_error, AcceptError};
 use vpnhotspotd::shared::model::{mac_string, ClientDnsPorts, Network, SessionConfig};
 use vpnhotspotd::shared::proto::daemon;
 use vpnhotspotd::shared::protocol::daemon_io_error_report_with_details;
@@ -361,13 +362,11 @@ fn spawn_tcp_loop(
                         if stop.is_cancelled() {
                             break;
                         }
-                        let terminal = e.kind() == io::ErrorKind::InvalidInput;
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                        ) {
+                        let class = AcceptError::classify(&e);
+                        if class == AcceptError::Transient {
                             continue;
                         }
+                        let terminal = class.ends_loop(&SockRef::from(&listener).is_listener());
                         report::io_with_details(
                             "dns.tcp_accept",
                             e,
@@ -493,7 +492,13 @@ fn spawn_udp_loop(
                             }
                         });
                     },
-                    Err(e) => report::io("dns.udp_recv", e),
+                    Err(e) => {
+                        let terminal = is_persistent_receive_error(&e);
+                        report::io_with_details("dns.udp_recv", e, [("mac", mac_string(&mac))]);
+                        if terminal {
+                            break;
+                        }
+                    }
                 }
             };
         }

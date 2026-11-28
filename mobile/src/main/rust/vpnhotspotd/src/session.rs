@@ -229,9 +229,9 @@ impl Session {
         self.routing.refresh_local_ipv6(&config, changed).await;
     }
 
-    /// Withdraws routing for NAT66 TCP listeners that left `TCP_LISTEN`, reconciling the current
-    /// config against the remaining listeners like a replacement that commits fewer ports. The
-    /// next replacement starts a new listener for the affected MAC.
+    /// Withdraws routing for NAT66 TCP listeners that hit a terminal accept error, reconciling the
+    /// current config against the remaining listeners like a replacement that commits fewer ports.
+    /// The next replacement starts a new listener for the affected MAC.
     pub(crate) async fn release_closed_nat66_tcp_listeners(&mut self) {
         let Some(nat66) = self.nat66.as_mut() else {
             return;

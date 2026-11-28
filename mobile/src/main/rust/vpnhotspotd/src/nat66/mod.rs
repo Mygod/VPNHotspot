@@ -67,8 +67,8 @@ pub(crate) struct Runtime {
     counters: Nat66Counters,
     cleanup_prefixes: Vec<Ipv6Inet>,
     config_changed: Arc<Notify>,
-    /// Woken by a TCP accept loop that cancelled its own listener token after the listener left
-    /// `TCP_LISTEN`; the session owner then releases every TCP runtime whose token is cancelled.
+    /// Woken by a TCP accept loop that cancelled its own listener token after a terminal accept
+    /// error; the session owner then releases every TCP runtime whose token is cancelled.
     tcp_closed: Arc<Notify>,
     ra_task: Option<JoinHandle<()>>,
     _icmp_registration: Option<icmp::Registration>,

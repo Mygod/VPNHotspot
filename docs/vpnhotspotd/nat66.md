@@ -165,11 +165,16 @@ specific component to it. Bionic's `accept4` also dispatches to
 fwmarkd error. So `EINVAL` is terminal only when `SO_ACCEPTCONN` then does not
 read true (false, or the read fails). A socket that still reads as listening
 gets a non-terminal report with `so_acceptconn` set to `true`, and the loop keeps
-accepting. On a terminal error the loop reports once and exits, releasing the
-listener fd. Before releasing it, the loop reads the listener's state into the
-report:
+accepting. Descriptor or memory exhaustion (`EMFILE`, `ENFILE`, `ENOMEM`) and
+LSM denials (`EACCES`, `EPERM`) are also terminal. They fail before the kernel
+dequeues the connection, so they would repeat without waiting; the shared
+classification explains why. `EMFILE` is per process, so it can end every NAT66
+TCP listener at once. On a terminal error the loop reports once and exits,
+releasing the listener fd. Before releasing it, the loop reads the listener's
+state into the report:
 
-- `so_acceptconn`: the `SO_ACCEPTCONN` read that made the error terminal;
+- `so_acceptconn`: the `SO_ACCEPTCONN` read; for `EINVAL` it is what made the
+  error terminal;
 - `tcpi_state`: `TCP_INFO.tcpi_state`, where `10` is `TCP_LISTEN` and `7` is
   `TCP_CLOSE`;
 - `so_error`: the pending `SO_ERROR`, which the read clears. `ECONNABORTED`
@@ -184,8 +189,9 @@ Each probe that fails records `unavailable: <error>` in its own value without
 replacing the accept error. For example, kernels without `SO_COOKIE` report
 `ENOPROTOOPT` there.
 
-The kernel already unhashed the listener and released its ephemeral port when
-the socket left `TCP_LISTEN`. Left in place, that MAC's TPROXY rule would make
+A socket that left `TCP_LISTEN` was already unhashed by the kernel, which
+released its ephemeral port. For the other terminal errors, closing the fd
+releases it. Left in place, that MAC's TPROXY rule would make
 TPROXY drop the client's new connections, or steer them into another client's
 listener if a later NAT66 TCP listener is assigned the same port. So after a
 terminal accept error the loop cancels its own listener stop token and wakes the
@@ -303,12 +309,17 @@ when the close event matches the current association ID for that key; stale
 close events from an older task must not remove a newer association.
 
 Listener receive errors other than `WouldBlock` and `Interrupted` are reported
-as `nat66.udp_recv`, and the listener waits for readiness again. UDP has no
-counterpart to the terminal TCP accept state. Each receive error either consumes
-its datagram or returns a pending `SO_ERROR` that the read clears. The next
-`EAGAIN` then clears Tokio readiness. A UDP socket polls `EPOLLHUP` only after
-both directions are shut down, which the daemon never does to its listener, so
-a repeated error cannot spin the loop.
+as `nat66.udp_recv` with the MAC. `EACCES` and `EPERM` come from the LSM
+`socket_recvmsg` hook, which runs before the protocol receive and leaves the
+datagram queued, so they would repeat without waiting. They end the listener
+loop, which cancels its associations and closes the listener. That client's
+NAT66 UDP then stops until the client or session is removed. Its UDP TPROXY rule
+stays in place, because only the TCP listener has the closed-listener release
+path. Every other receive error either consumes its datagram or returns a
+pending `SO_ERROR` that the read clears. For those the listener waits for
+readiness again, and the next `EAGAIN` clears Tokio readiness. A UDP socket
+polls `EPOLLHUP` only after both directions are shut down, which the daemon
+never does to its listener, so those errors cannot spin the loop.
 
 The control process owns one reply socket pool for every NAT66 UDP listener in
 every session. Its reply mark is immutable, and it serializes create-or-reuse
@@ -589,9 +600,12 @@ NAT66 startup is best effort across these pieces:
 
 - Per-MAC TCP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
-- A terminal per-MAC TCP accept error (`EINVAL`) is reported once with
-  listener-state diagnostics. The session releases that listener and withdraws
-  its TPROXY rule, and the next replacement starts a new one; see [TCP](#tcp).
+- A terminal per-MAC TCP accept error (a closed listener, or descriptor or
+  memory exhaustion or an LSM denial) is reported once with listener-state
+  diagnostics. The session releases that listener and withdraws its TPROXY
+  rule, and the next replacement starts a new one; see [TCP](#tcp).
+- A per-MAC UDP receive LSM denial (`EACCES`, `EPERM`) is reported once and ends
+  that UDP listener; see [UDP](#udp).
 - Per-MAC UDP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
 - RA task setup failure is nonfatal; existing NAT66 interception may continue,

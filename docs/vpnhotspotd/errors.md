@@ -122,29 +122,50 @@ failure only when it affects daemon-owned state or indicates a broken invariant.
 
 ## TCP Accept Loops
 
-The DNS and NAT66 per-MAC TCP accept loops classify accept errors the same way:
+Tokio clears socket readiness only when an operation returns `WouldBlock`. A
+listener stays readable while a connection is queued, and a closed socket keeps
+polling `EPOLLHUP`, which Tokio reports as readable. An error that leaves the
+queued connection in place therefore repeats at once, and retrying it spins one
+core. The DNS and NAT66 per-MAC TCP accept loops share one classification in
+[`shared/listener_error.rs`](../../mobile/src/main/rust/vpnhotspotd/src/shared/listener_error.rs):
 
 - after stop-token cancellation, any error is teardown and the loop exits
   quietly;
-- `Interrupted` and `ConnectionAborted` are transient and retried without a
+- `EINTR` and `ECONNABORTED` are transient and retried without a report. Linux
+  returns `ECONNABORTED` only after it has dequeued and freed the connection;
+- `EINVAL` is terminal when the socket has left `TCP_LISTEN`, which Linux
+  `inet_csk_accept` reports with `EINVAL`, for example after an external
+  `SOCK_DESTROY`. Bionic's `accept4` can also fail one accepted connection with
+  an fwmarkd error, so `EINVAL` is terminal only when `SO_ACCEPTCONN` then does
+  not read true. A socket that still reads as listening gets a non-terminal
   report;
-- `InvalidInput` (`EINVAL`) is terminal. Linux `inet_csk_accept` returns it once
-  the socket has left `TCP_LISTEN`, for example after an external
-  `SOCK_DESTROY`. A closed socket keeps polling `EPOLLHUP`, which Tokio reports
-  as readable, so retrying would spin. The loop reports it once and exits. The
-  NAT66 loop also requires `SO_ACCEPTCONN` not to read true, because bionic's
-  `accept4` can fail one accepted connection with an fwmarkd error; a socket
-  that still reads as listening gets a non-terminal report instead;
+- `EMFILE`, `ENFILE`, `ENOMEM`, `EACCES`, and `EPERM` are terminal. Linux fails
+  descriptor, socket-inode, and file allocation, and the LSM `socket_accept`
+  hook, before it dequeues the connection. These mean a descriptor leak,
+  resource exhaustion, or a policy denial that retrying cannot fix, and
+  spinning on them is worse than losing the listener. `EMFILE` is per process,
+  so it can end every daemon TCP listener at once. The same errno from fwmarkd
+  after a dequeue is treated the same way, because it reports the same
+  condition. `ENOBUFS` is not an `accept4` error on this path, so it stays
+  unclassified;
 - other errors are reported and the loop keeps accepting.
 
-Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with the
-downstream, MAC, and listener port. A terminal `nat66.tcp_accept` report also
-carries the listener-state diagnostics described in
-[NAT66](nat66.md#tcp). After a terminal DNS error the MAC keeps its committed
-capability, so its redirect targets a released port until the client leaves the
-session or the session stops. After a terminal NAT66 error the session releases
-the listener and withdraws its TPROXY rule, and the next replacement starts a
-new listener.
+A terminal error is reported once, and then the loop exits and closes the
+listener. Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with
+the downstream, MAC, and listener port. A terminal `nat66.tcp_accept` report
+also carries the listener-state diagnostics described in [NAT66](nat66.md#tcp).
+After a terminal DNS error the MAC keeps its committed capability, so its TCP
+DNS redirect targets a released port until the client leaves the session or the
+session stops; its UDP DNS listener is unaffected. After a terminal NAT66 error
+the session releases the listener and withdraws its TPROXY rule, and the next
+replacement starts a new listener.
+
+The DNS and NAT66 UDP listener loops end the same way on `EACCES` or `EPERM`
+from a receive. The LSM `socket_recvmsg` hook runs before the protocol receive,
+so a denial leaves the datagram queued and readable. Every other UDP receive
+error dequeues its datagram or returns a pending `SO_ERROR` that the read
+clears. Those are reported and retried as before. The reports are
+`dns.udp_recv` or `nat66.udp_recv`, with the MAC.
 
 ## Best-Effort Cleanup
 
