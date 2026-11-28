@@ -668,11 +668,18 @@ NAT66 listener after a terminal listener error disables NAT66 the same way; see
 
 ### Disabled NAT66 In NAT Mode
 
-Three triggers disable NAT66 for a session while the app's IPv6 mode is NAT:
+Four triggers disable NAT66 for a session while the app's IPv6 mode is NAT:
 
+- the process-wide NAT66 firewall base fails to install at session start, even
+  with no clients;
 - session startup commits no TCP or UDP listener while clients are present;
-- a replacement commits none;
-- releasing the session's last NAT66 listener after terminal listener errors.
+- a replacement commits no TCP or UDP listener while clients are present;
+- releasing the session's last NAT66 listener after terminal listener errors
+  while clients remain.
+
+A replacement that commits nothing because the last client left does not disable
+NAT66. That is the deferred empty-client state, and a later client reactivates
+it.
 
 The session then runs like System mode for IPv6. The app sets `ipv6_block` only
 in Block mode, so nothing replaces the NAT66 forwarding rejects or the RA task's
@@ -682,9 +689,9 @@ addresses whose traffic bypasses the VPN, until the session restarts.
 
 This is a deliberate best-effort fallback rather than a fail-closed block. It is
 never silent: every cause first produces a structured nonfatal report, such as
-`nat66.tcp_start`, `nat66.udp_start`, a `routing.apply*` failure,
-`nat66.tcp_accept`, or `nat66.udp_recv`, which the app shows as a snackbar or
-toast.
+`control.start_session.ipv6_nat_firewall_base`, `nat66.tcp_start`,
+`nat66.udp_start`, a `routing.apply*` failure, `nat66.tcp_accept`, or
+`nat66.udp_recv`, which the app shows as a snackbar or toast.
 
 ## Cleanup
 

@@ -161,8 +161,15 @@ TPROXY rule. The next replacement then starts a new listener, and the other
 protocol's listener for that MAC is unaffected. The exception is the session's
 last committed NAT66 listener. Releasing it disables NAT66 for the session, and
 NAT66 stays off until the session restarts; client or config updates do not
-bring it back. Startup or a replacement that commits no NAT66 listener disables
-it the same way. In NAT mode the downstream then behaves as in System mode, and
+bring it back. NAT66 is disabled the same way in three other cases:
+
+- the process-wide NAT66 firewall base fails to install at session start, even
+  with no clients;
+- startup commits no NAT66 listener while clients are present;
+- a replacement commits no NAT66 listener while clients are present.
+
+A replacement that commits nothing because the last client left does not
+disable it. In NAT mode the downstream then behaves as in System mode, and
 native IPv6 can bypass the VPN. The reports of the failures that caused the
 disable are the user's signal; see
 [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).

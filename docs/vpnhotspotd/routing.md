@@ -491,10 +491,18 @@ gateway is refused as before. If its insert fails, nothing of it is installed.
 Process death leaves these rules in place until Clean, which flushes and deletes
 the NAT66 filter chains.
 
-These rules exist only while NAT66 has a committed capability. Three triggers
-disable NAT66 while the app's IPv6 mode is NAT: startup commits no listener with
-clients present, a replacement commits none, or the session's last listener is
-released after terminal listener errors. After any of them the rules are gone,
+These rules exist only while NAT66 has a committed capability. Four triggers
+disable NAT66 while the app's IPv6 mode is NAT:
+
+- the process-wide NAT66 firewall base fails to install at session start, even
+  with no clients;
+- startup commits no listener while clients are present;
+- a replacement commits no listener while clients are present;
+- the session's last listener is released after terminal listener errors while
+  clients remain.
+
+A replacement that commits nothing because the last client left does not
+disable NAT66. After any of the four triggers the rules are gone,
 and NAT mode sets no `ipv6_block` rules in their place. Android's own IPv6
 tethering can then forward native IPv6 that bypasses the VPN until the session
 restarts. See [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
