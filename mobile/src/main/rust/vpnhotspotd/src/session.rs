@@ -1,17 +1,25 @@
+use std::future::pending;
 use std::io;
 use std::sync::Arc;
 
 use rtnetlink::MulticastGroup;
+use tokio::select;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{dns, downstream, nat66, netlink, routing};
+use crate::{dns, downstream, nat66, netlink, report, routing};
 use vpnhotspotd::shared::downstream::DownstreamIpv4;
 use vpnhotspotd::shared::model::{
     has_client_scoped_ipv6_nat_demand, should_disable_uncommitted_ipv6_nat, Ipv6NatPorts,
     SessionConfig, SessionPorts,
 };
-use vpnhotspotd::shared::protocol::IoResultReportExt;
+use vpnhotspotd::shared::protocol::{daemon_io_error_report_with_details, IoResultReportExt};
+
+/// What [`Session::next_event`] woke for.
+pub(crate) enum SessionEvent {
+    LocalIpv6Changed(io::Result<()>),
+    ListenerClosed,
+}
 
 pub(crate) struct Session {
     call_id: u64,
@@ -199,15 +207,65 @@ impl Session {
         Ok(())
     }
 
-    /// Waits for a phone IPv6 address notification. Cancel-safe; the session owner applies it with
-    /// [`Self::refresh_local_ipv6`] once the wait has won its race against commands.
-    pub(crate) async fn local_ipv6_changed(&mut self) -> io::Result<()> {
-        self.routing.local_ipv6_changed().await
+    /// Waits for a phone IPv6 address notification or a closed listener. Both waits are cancel-safe,
+    /// a netlink event receive and a `Notify`, so the session owner races this against its commands
+    /// and applies the event once the wait has won, with [`Self::refresh_local_ipv6`] or the
+    /// listener release. Each wait borrows only the field it needs, so both can be pending at once.
+    pub(crate) async fn next_event(&mut self) -> SessionEvent {
+        let nat66 = self.nat66.as_ref();
+        select! {
+            changed = self.routing.local_ipv6_changed() => SessionEvent::LocalIpv6Changed(changed),
+            _ = async {
+                match nat66 {
+                    Some(nat66) => nat66.tcp_listener_closed().await,
+                    None => pending().await,
+                }
+            } => SessionEvent::ListenerClosed,
+        }
     }
 
     pub(crate) async fn refresh_local_ipv6(&mut self, changed: io::Result<()>) {
         let config = self.config.lock().await.clone();
         self.routing.refresh_local_ipv6(&config, changed).await;
+    }
+
+    /// Withdraws routing for NAT66 TCP listeners that left `TCP_LISTEN`, reconciling the current
+    /// config against the remaining listeners like a replacement that commits fewer ports. The
+    /// next replacement starts a new listener for the affected MAC.
+    pub(crate) async fn release_closed_nat66_tcp_listeners(&mut self) {
+        let Some(nat66) = self.nat66.as_mut() else {
+            return;
+        };
+        if !nat66.release_closed_tcp_listeners() {
+            return;
+        }
+        let current = self.config.lock().await;
+        let candidate_ports = SessionPorts {
+            dns: self.dns.ports(),
+            ipv6_nat: candidate_ipv6_nat_ports(&current, self.nat66.as_ref()),
+        };
+        match self
+            .routing
+            .replace(&current, &current, self.downstream_ipv4, candidate_ports)
+            .await
+        {
+            Ok(committed_ports) => {
+                self.dns.retain_ports(&committed_ports.dns);
+                if current.ipv6_nat.is_none() || has_client_scoped_ipv6_nat_demand(&current) {
+                    if let Some(nat66) = self.nat66.as_mut() {
+                        nat66.retain_ports(committed_ports.ipv6_nat.as_ref());
+                    }
+                }
+            }
+            Err(e) => report::report_for(
+                Some(self.call_id),
+                daemon_io_error_report_with_details(
+                    "session.release_nat66_tcp_listener",
+                    e,
+                    [("downstream", current.downstream.clone())],
+                ),
+            ),
+        }
     }
 
     pub(crate) async fn config_snapshot(&self) -> SessionConfig {

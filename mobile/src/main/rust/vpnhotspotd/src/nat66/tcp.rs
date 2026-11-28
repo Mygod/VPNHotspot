@@ -38,6 +38,7 @@ pub(super) fn spawn_loop(
     let config = runtime.shared.clone();
     let counters = runtime.counters.clone();
     let dns = runtime.dns.clone();
+    let closed = runtime.tcp_closed.clone();
     spawn(async move {
         loop {
             select! {
@@ -109,6 +110,12 @@ pub(super) fn spawn_loop(
                             }
                             report::io_with_details("nat66.tcp_accept", e, details);
                             if terminal {
+                                // A cancelled token still held by the client runtime tells the
+                                // session owner this listener is gone, so it drops the runtime
+                                // and withdraws the TPROXY rule. Accepted connections end with
+                                // it, as when the client loses TCP capability.
+                                stop.cancel();
+                                closed.notify_one();
                                 break;
                             }
                         }

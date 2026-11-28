@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::future::pending;
-use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,19 +14,20 @@ use cidr::Ipv6Inet;
 use crate::{dns, netlink};
 use crate::{platform, report};
 use vpnhotspotd::shared::model::{
-    kernel_release_raw_ipv6_bind_rejection_is_unexpected, mac_string, ClientIpv6NatPorts,
-    Ipv6NatPorts, SessionConfig,
+    kernel_release_raw_ipv6_bind_rejection_is_unexpected, mac_string, Ipv6NatPorts, SessionConfig,
 };
 use vpnhotspotd::shared::nat66_counter::{Nat66CounterKey, Nat66CounterSource, Nat66Counters};
 use vpnhotspotd::shared::proto::daemon;
 use vpnhotspotd::shared::protocol::daemon_io_error_report_with_details;
 
+mod client;
 mod icmp;
 mod ra;
 mod tcp;
 mod tproxy;
 mod udp;
 
+use client::{report_client_start_error, ClientListenerRuntime, ClientRuntime};
 pub(crate) use icmp::Dispatcher as IcmpDispatcher;
 use udp::ReplySocketPool;
 
@@ -67,18 +67,11 @@ pub(crate) struct Runtime {
     counters: Nat66Counters,
     cleanup_prefixes: Vec<Ipv6Inet>,
     config_changed: Arc<Notify>,
+    /// Woken by a TCP accept loop that cancelled its own listener token after the listener left
+    /// `TCP_LISTEN`; the session owner then releases every TCP runtime whose token is cancelled.
+    tcp_closed: Arc<Notify>,
     ra_task: Option<JoinHandle<()>>,
     _icmp_registration: Option<icmp::Registration>,
-}
-
-struct ClientRuntime {
-    tcp: Option<ClientListenerRuntime>,
-    udp: Option<ClientListenerRuntime>,
-}
-
-struct ClientListenerRuntime {
-    port: u16,
-    stop: CancellationToken,
 }
 
 impl Runtime {
@@ -107,6 +100,7 @@ impl Runtime {
             counters: Nat66Counters::default(),
             cleanup_prefixes: Vec::new(),
             config_changed: config_changed.clone(),
+            tcp_closed: Arc::new(Notify::new()),
             ra_task: None,
             _icmp_registration: None,
         };
@@ -270,6 +264,34 @@ impl Runtime {
             clients: Vec::new(),
             icmp_echo: false,
         });
+    }
+
+    pub(crate) async fn tcp_listener_closed(&self) {
+        self.tcp_closed.notified().await;
+    }
+
+    /// Applies `ClientRuntime::release_closed_tcp` to every client and drops the released ports.
+    /// Returns whether any listener was released.
+    pub(crate) fn release_closed_tcp_listeners(&mut self) -> bool {
+        let mut released = false;
+        self.clients.retain(|mac, client| {
+            if client.release_closed_tcp() {
+                released = true;
+                if let Some(ports) = self
+                    .ports
+                    .clients
+                    .iter_mut()
+                    .find(|ports| ports.mac == *mac)
+                {
+                    ports.tcp = None;
+                }
+            }
+            client.tcp.is_some() || client.udp.is_some()
+        });
+        self.ports
+            .clients
+            .retain(|ports| ports.tcp.is_some() || ports.udp.is_some());
+        released
     }
 
     fn start_tcp(&self, config: &SessionConfig, mac: [u8; 6]) -> Option<ClientListenerRuntime> {
@@ -449,45 +471,4 @@ impl Runtime {
         prefixes.push(ipv6_nat.gateway);
         ra::withdraw_prefixes_once(netlink, snapshot, &prefixes, false).await;
     }
-}
-
-impl ClientRuntime {
-    fn ports(&self, mac: [u8; 6]) -> Option<ClientIpv6NatPorts> {
-        let tcp = self.tcp.as_ref().map(|runtime| runtime.port);
-        let udp = self.udp.as_ref().map(|runtime| runtime.port);
-        if tcp.is_some() || udp.is_some() {
-            Some(ClientIpv6NatPorts { mac, tcp, udp })
-        } else {
-            None
-        }
-    }
-
-    fn cancel(&self) {
-        if let Some(runtime) = self.tcp.as_ref() {
-            runtime.stop.cancel();
-        }
-        if let Some(runtime) = self.udp.as_ref() {
-            runtime.stop.cancel();
-        }
-    }
-}
-
-fn report_client_start_error(
-    call_id: u64,
-    context: &str,
-    error: io::Error,
-    downstream: &str,
-    mac: [u8; 6],
-) {
-    report::report_for(
-        Some(call_id),
-        daemon_io_error_report_with_details(
-            context,
-            error,
-            [
-                ("downstream", downstream.to_owned()),
-                ("mac", mac_string(&mac)),
-            ],
-        ),
-    );
 }

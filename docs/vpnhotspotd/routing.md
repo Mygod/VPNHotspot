@@ -759,6 +759,36 @@ Failure and missing-state behavior:
 The address set is phone-owned kernel state, not something downstream clients
 grow, so the daemon caps neither the set nor the rule count.
 
+### Closed NAT66 TCP Listener Withdrawal
+
+Trigger: a committed NAT66 TCP listener's accept loop ends on a terminal accept
+error, meaning the socket no longer listens (see [NAT66](nat66.md#tcp)). The
+loop marks its listener runtime closed and wakes the session-control task. That
+task, in the same order as replacement and stop, releases the runtime and
+reconciles routing from the current config with that MAC's TCP port removed
+from the committed NAT66 ports. Nothing is added. The reconcile deletes:
+
+- that MAC's TCP listener rule:
+  `ip6tables -t mangle -D vpnhotspot_v6_protocols -i <downstream> -p tcp -m mac --mac-source <mac> -j TPROXY --on-ip ::1 --on-port <released-port>`,
+  with `--tproxy-mark 0x10000000/0x10000000` in fwmark fallback mode;
+- when no other client keeps a TCP listener: the gateway DNS TCP prelude rules
+  and, in protocol-rule mode, the
+  `iif <downstream> priority <nat66-daemon-priority> ipproto tcp lookup 900`
+  policy rule;
+- when no TCP or UDP listener remains in the session: every NAT66 section here
+  whose condition is a committed TCP or UDP capability, plus the ICMP Echo
+  NFQUEUE rule. This is the same withdrawal as a replacement that commits no
+  NAT66 capability.
+
+A deletion that fails is reported as `routing.iptables_delete` (or
+`routing.delete_rule`, `routing.delete_route`, or `routing.delete_address` for
+netlink state). It stays in the applied set, so the next reconcile or session
+stop retries it. The next replacement re-adds the MAC's TCP rule with a new
+listener port. The rules are the same deterministic rules as above, so normal
+stop and Clean need no extra handling. If the process dies between the loop
+exit and the reconcile, the stale rule targets a released port until Clean
+flushes the NAT66 chains.
+
 ### NAT66 ICMPv6 Control Returns
 
 Condition: `SessionConfig.ipv6_nat != null` and NAT66 startup committed at

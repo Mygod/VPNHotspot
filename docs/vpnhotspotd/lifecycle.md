@@ -131,8 +131,10 @@ affected MAC/protocol capability or mutation from the best-effort setup result.
 After the session is installed, Rust publishes a session-control handle and
 sends an event ACK. Read, replace, and stop operations enqueue commands through
 that handle; the start-session task owns the session runtime and processes those
-commands in order. When cancelled normally, it removes the control handle from
-the slot, drains already queued commands, stops the session runtimes, removes the
+commands in order. The same task also wakes when a NAT66 TCP listener leaves
+`TCP_LISTEN`, and it releases that listener and reconciles routing in the same
+order as commands (see [NAT66](nat66.md#tcp)). When cancelled normally, it
+removes the control handle from the slot, drains already queued commands, stops the session runtimes, removes the
 session from daemon state, and releases any same-downstream start waiting behind
 that teardown.
 

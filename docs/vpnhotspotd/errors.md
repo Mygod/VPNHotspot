@@ -140,9 +140,11 @@ The DNS and NAT66 per-MAC TCP accept loops classify accept errors the same way:
 Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with the
 downstream, MAC, and listener port. A terminal `nat66.tcp_accept` report also
 carries the listener-state diagnostics described in
-[NAT66](nat66.md#tcp). After a terminal error the MAC keeps its committed
-capability, so its redirect or TPROXY rule targets a released port until the
-client leaves the session or the session stops.
+[NAT66](nat66.md#tcp). After a terminal DNS error the MAC keeps its committed
+capability, so its redirect targets a released port until the client leaves the
+session or the session stops. After a terminal NAT66 error the session releases
+the listener and withdraws its TPROXY rule, and the next replacement starts a
+new listener.
 
 ## Best-Effort Cleanup
 

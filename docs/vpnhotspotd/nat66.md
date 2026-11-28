@@ -184,17 +184,45 @@ Each probe that fails records `unavailable: <error>` in its own value without
 replacing the accept error. For example, kernels without `SO_COOKIE` report
 `ENOPROTOOPT` there.
 
-After a terminal accept error, that client's IPv6 TCP is no longer proxied,
-including TCP DNS to the NAT66 gateway, which the same listener serves. The
-client runtime keeps its committed TCP port, so its MAC-scoped TPROXY rule
-points at a released port. The kernel already unhashed the listener and
-released its ephemeral port when it left `TCP_LISTEN`. TPROXY finds no
-transparent listener there and drops new connections from that client. If a
-later NAT66 TCP listener is assigned the same port, those connections reach it
-under that listener's MAC attribution instead. A new listener is created only
-when the client leaves the committed client set and returns, or when the
-session restarts. Already-accepted connections are separate sockets and keep
-relaying. NAT66 UDP, IPv4 DNS, and ICMP for that MAC are unaffected.
+The kernel already unhashed the listener and released its ephemeral port when
+the socket left `TCP_LISTEN`. Left in place, that MAC's TPROXY rule would make
+TPROXY drop the client's new connections, or steer them into another client's
+listener if a later NAT66 TCP listener is assigned the same port. So after a
+terminal accept error the loop cancels its own listener stop token and wakes the
+runtime's listener-closed `Notify`. Cancelling the token also ends that
+listener's already-accepted connections, as when the client loses TCP
+capability. The accept task does not touch routing itself.
+
+The session-control task, which already orders replacement, counter reads, and
+stop, also waits on that `Notify`. When woken, it drops every TCP listener
+runtime whose stop token is cancelled. It then reconciles routing from the
+current config without those ports, as a replacement that commits fewer ports
+would; [routing](routing.md#closed-nat66-tcp-listener-withdrawal) lists the
+deleted rules. Owner-side cancellation always removes the runtime in the same
+step, so only a loop's own cancellation leaves a cancelled token behind:
+
+- if the client was removed in the meantime, there is nothing left to release;
+- if a newer listener exists for the same MAC, its token is fresh and it is
+  kept;
+- if the session stops first, the runtime and any pending wakeup are dropped
+  together.
+
+Until the next replacement, that client's IPv6 TCP is not proxied. That includes
+TCP DNS to the NAT66 gateway, which the same listener serves. Without the
+TPROXY rule, its new connections are no longer diverted to the daemon. While the
+session keeps any NAT66 capability, they fall to the NAT66 filter rules, which
+reject non-daemon IPv6 from the downstream. The next replacement (any client or
+config update from the app) starts a new listener for that MAC. This is the same
+path that retries a failed listener start or an uncommitted capability. The
+client gets no immediate retry, so an external component that keeps aborting
+listeners cannot drive a rebuild loop. NAT66 UDP, IPv4 DNS, and ICMP for that
+MAC are unaffected.
+
+If it was the session's last NAT66 listener, the reconcile commits no NAT66
+capability. Session-level NAT66 interception and the ICMP Echo registration are
+then withdrawn too, as in the empty-client deferred state, and NAT66 is not
+disabled for the session. Listeners return on the next replacement. ICMP Echo
+does not, because only NAT66 startup registers it.
 
 Connection setup failures caused by the remote path are logged and consumed.
 When `android_setsocknetwork` reports `ENONET`, the selected upstream network
@@ -562,8 +590,8 @@ NAT66 startup is best effort across these pieces:
 - Per-MAC TCP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
 - A terminal per-MAC TCP accept error (`EINVAL`) is reported once with
-  listener-state diagnostics. That MAC loses IPv6 TCP proxying until it leaves
-  the committed client set or the session stops; see [TCP](#tcp).
+  listener-state diagnostics. The session releases that listener and withdraws
+  its TPROXY rule, and the next replacement starts a new one; see [TCP](#tcp).
 - Per-MAC UDP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
 - RA task setup failure is nonfatal; existing NAT66 interception may continue,
