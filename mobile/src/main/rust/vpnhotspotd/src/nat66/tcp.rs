@@ -39,7 +39,7 @@ pub(super) fn spawn_loop(
     let config = runtime.shared.clone();
     let counters = runtime.counters.clone();
     let dns = runtime.dns.clone();
-    let closed = runtime.tcp_closed.clone();
+    let closed = runtime.listener_closed.clone();
     spawn(async move {
         loop {
             select! {

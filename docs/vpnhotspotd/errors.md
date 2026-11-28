@@ -165,7 +165,8 @@ from a receive. The LSM `socket_recvmsg` hook runs before the protocol receive,
 so a denial leaves the datagram queued and readable. Every other UDP receive
 error dequeues its datagram or returns a pending `SO_ERROR` that the read
 clears. Those are reported and retried as before. The reports are
-`dns.udp_recv` or `nat66.udp_recv`, with the MAC.
+`dns.udp_recv` or `nat66.udp_recv`, with the MAC. A terminal NAT66 UDP error goes
+through the same release path as a terminal NAT66 TCP error.
 
 ## Best-Effort Cleanup
 

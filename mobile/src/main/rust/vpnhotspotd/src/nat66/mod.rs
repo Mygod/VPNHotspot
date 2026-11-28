@@ -67,9 +67,9 @@ pub(crate) struct Runtime {
     counters: Nat66Counters,
     cleanup_prefixes: Vec<Ipv6Inet>,
     config_changed: Arc<Notify>,
-    /// Woken by a TCP accept loop that cancelled its own listener token after a terminal accept
-    /// error; the session owner then releases every TCP runtime whose token is cancelled.
-    tcp_closed: Arc<Notify>,
+    /// Woken by a TCP or UDP listener loop that cancelled its own listener token after a terminal
+    /// error; the session owner then releases every listener runtime whose token is cancelled.
+    listener_closed: Arc<Notify>,
     ra_task: Option<JoinHandle<()>>,
     _icmp_registration: Option<icmp::Registration>,
 }
@@ -100,7 +100,7 @@ impl Runtime {
             counters: Nat66Counters::default(),
             cleanup_prefixes: Vec::new(),
             config_changed: config_changed.clone(),
-            tcp_closed: Arc::new(Notify::new()),
+            listener_closed: Arc::new(Notify::new()),
             ra_task: None,
             _icmp_registration: None,
         };
@@ -266,16 +266,16 @@ impl Runtime {
         });
     }
 
-    pub(crate) async fn tcp_listener_closed(&self) {
-        self.tcp_closed.notified().await;
+    pub(crate) async fn listener_closed(&self) {
+        self.listener_closed.notified().await;
     }
 
-    /// Applies `ClientRuntime::release_closed_tcp` to every client and drops the released ports.
+    /// Applies `ClientRuntime::release_closed` to every client and drops the released ports.
     /// Returns whether any listener was released.
-    pub(crate) fn release_closed_tcp_listeners(&mut self) -> bool {
+    pub(crate) fn release_closed_listeners(&mut self) -> bool {
         let mut released = false;
         self.clients.retain(|mac, client| {
-            if client.release_closed_tcp() {
+            if client.release_closed() {
                 released = true;
                 if let Some(ports) = self
                     .ports
@@ -283,7 +283,8 @@ impl Runtime {
                     .iter_mut()
                     .find(|ports| ports.mac == *mac)
                 {
-                    ports.tcp = None;
+                    ports.tcp = ports.tcp.filter(|_| client.tcp.is_some());
+                    ports.udp = ports.udp.filter(|_| client.udp.is_some());
                 }
             }
             client.tcp.is_some() || client.udp.is_some()
@@ -327,15 +328,7 @@ impl Runtime {
         let stop = self.stop.child_token();
         match tproxy::create_udp_listener(config.reply_mark).and_then(|listener| {
             let port = listener.local_addr()?.port();
-            udp::spawn_loop(
-                listener,
-                self.shared.clone(),
-                stop.clone(),
-                self.resources.clone(),
-                self.counters.clone(),
-                self.dns.clone(),
-                mac,
-            )?;
+            udp::spawn_loop(self, listener, stop.clone(), mac)?;
             Ok(port)
         }) {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),

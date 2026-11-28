@@ -200,10 +200,10 @@ listener's already-accepted connections, as when the client loses TCP
 capability. The accept task does not touch routing itself.
 
 The session-control task, which already orders replacement, counter reads, and
-stop, also waits on that `Notify`. When woken, it drops every TCP listener
-runtime whose stop token is cancelled. It then reconciles routing from the
+stop, also waits on that `Notify`. When woken, it drops every TCP or UDP
+listener runtime whose stop token is cancelled. It then reconciles routing from the
 current config without those ports, as a replacement that commits fewer ports
-would; [routing](routing.md#closed-nat66-tcp-listener-withdrawal) lists the
+would; [routing](routing.md#closed-daemon-listener-withdrawal) lists the
 deleted rules. Owner-side cancellation always removes the runtime in the same
 step, so only a loop's own cancellation leaves a cancelled token behind:
 
@@ -312,14 +312,15 @@ Listener receive errors other than `WouldBlock` and `Interrupted` are reported
 as `nat66.udp_recv` with the MAC. `EACCES` and `EPERM` come from the LSM
 `socket_recvmsg` hook, which runs before the protocol receive and leaves the
 datagram queued, so they would repeat without waiting. They end the listener
-loop, which cancels its associations and closes the listener. That client's
-NAT66 UDP then stops until the client or session is removed. Its UDP TPROXY rule
-stays in place, because only the TCP listener has the closed-listener release
-path. Every other receive error either consumes its datagram or returns a
-pending `SO_ERROR` that the read clears. For those the listener waits for
-readiness again, and the next `EAGAIN` clears Tokio readiness. A UDP socket
-polls `EPOLLHUP` only after both directions are shut down, which the daemon
-never does to its listener, so those errors cannot spin the loop.
+loop through the same release path as a terminal TCP accept error (see
+[TCP](#tcp)). The loop cancels its own listener token, which also cancels its
+associations and DNS query tasks, and wakes the session owner. The owner then
+drops the UDP runtime and withdraws its TPROXY rule, and the next replacement
+starts a new listener. Every other receive error either consumes its datagram
+or returns a pending `SO_ERROR` that the read clears. For those the listener
+waits for readiness again, and the next `EAGAIN` clears Tokio readiness. A UDP
+socket polls `EPOLLHUP` only after both directions are shut down, which the
+daemon never does to its listener, so those errors cannot spin the loop.
 
 The control process owns one reply socket pool for every NAT66 UDP listener in
 every session. Its reply mark is immutable, and it serializes create-or-reuse
@@ -604,8 +605,8 @@ NAT66 startup is best effort across these pieces:
   memory exhaustion or an LSM denial) is reported once with listener-state
   diagnostics. The session releases that listener and withdraws its TPROXY
   rule, and the next replacement starts a new one; see [TCP](#tcp).
-- A per-MAC UDP receive LSM denial (`EACCES`, `EPERM`) is reported once and ends
-  that UDP listener; see [UDP](#udp).
+- A per-MAC UDP receive LSM denial (`EACCES`, `EPERM`) is reported once and
+  releases that UDP listener the same way; see [UDP](#udp).
 - Per-MAC UDP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
 - RA task setup failure is nonfatal; existing NAT66 interception may continue,

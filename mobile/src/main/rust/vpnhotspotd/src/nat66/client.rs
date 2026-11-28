@@ -36,20 +36,23 @@ impl ClientRuntime {
         }
     }
 
-    /// Drops the TCP listener runtime if its accept loop cancelled its own stop token after a
-    /// terminal accept error, the way `Runtime::retain_ports` drops a capability that routing
-    /// did not commit, so the next `Runtime::replace_clients` starts a new listener. Owner-side
-    /// cancellation always removes the runtime in the same step, so a cancelled token still held
-    /// here came from its own loop, and a newer listener for the same MAC is never released.
-    pub(super) fn release_closed_tcp(&mut self) -> bool {
-        let closed = self
-            .tcp
-            .as_ref()
-            .is_some_and(|runtime| runtime.stop.is_cancelled());
-        if closed {
-            self.tcp = None;
+    /// Drops each listener runtime whose loop cancelled its own stop token after a terminal error,
+    /// the way `Runtime::retain_ports` drops a capability that routing did not commit, so the next
+    /// `Runtime::replace_clients` starts a new listener. Owner-side cancellation always removes the
+    /// runtime in the same step, so a cancelled token still held here came from its own loop, and
+    /// a newer listener for the same MAC is never released. Returns whether any was released.
+    pub(super) fn release_closed(&mut self) -> bool {
+        let mut released = false;
+        for runtime in [&mut self.tcp, &mut self.udp] {
+            if runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.stop.is_cancelled())
+            {
+                *runtime = None;
+                released = true;
+            }
         }
-        closed
+        released
     }
 }
 

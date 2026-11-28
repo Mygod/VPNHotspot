@@ -95,7 +95,7 @@ pub(super) async fn run_session(
                             session.refresh_local_ipv6(changed).await;
                         }
                         SessionEvent::ListenerClosed => {
-                            session.release_closed_nat66_tcp_listeners().await;
+                            session.release_closed_nat66_listeners().await;
                         }
                     }
                 }

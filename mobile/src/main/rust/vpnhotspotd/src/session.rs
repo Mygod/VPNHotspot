@@ -217,7 +217,7 @@ impl Session {
             changed = self.routing.local_ipv6_changed() => SessionEvent::LocalIpv6Changed(changed),
             _ = async {
                 match nat66 {
-                    Some(nat66) => nat66.tcp_listener_closed().await,
+                    Some(nat66) => nat66.listener_closed().await,
                     None => pending().await,
                 }
             } => SessionEvent::ListenerClosed,
@@ -229,14 +229,14 @@ impl Session {
         self.routing.refresh_local_ipv6(&config, changed).await;
     }
 
-    /// Withdraws routing for NAT66 TCP listeners that hit a terminal accept error, reconciling the
+    /// Withdraws routing for NAT66 listeners whose loop ended on a terminal error, reconciling the
     /// current config against the remaining listeners like a replacement that commits fewer ports.
     /// The next replacement starts a new listener for the affected MAC.
-    pub(crate) async fn release_closed_nat66_tcp_listeners(&mut self) {
+    pub(crate) async fn release_closed_nat66_listeners(&mut self) {
         let Some(nat66) = self.nat66.as_mut() else {
             return;
         };
-        if !nat66.release_closed_tcp_listeners() {
+        if !nat66.release_closed_listeners() {
             return;
         }
         let current = self.config.lock().await;
@@ -260,7 +260,7 @@ impl Session {
             Err(e) => report::report_for(
                 Some(self.call_id),
                 daemon_io_error_report_with_details(
-                    "session.release_nat66_tcp_listener",
+                    "session.release_nat66_listener",
                     e,
                     [("downstream", current.downstream.clone())],
                 ),
