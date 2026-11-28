@@ -794,8 +794,12 @@ For a NAT66 listener, the reconcile deletes:
   policy rule;
 - when no TCP or UDP listener remains in the session: every NAT66 section here
   whose condition is a committed TCP or UDP capability, plus the ICMP Echo
-  NFQUEUE rule. This is the same withdrawal as a replacement that commits no
-  NAT66 capability.
+  NFQUEUE rule. That includes the
+  [client NAT66 allow rules](#client-nat66-allow-rules). If clients remain, the
+  session then disables NAT66 as a replacement that commits no NAT66 listener
+  does. It reconciles again without `ipv6_nat`, which by then removes nothing
+  more, and stops the NAT66 runtime. Stopping it sends the zero-lifetime RA
+  withdrawal described in [NAT66](nat66.md#router-advertisements).
 
 A deletion that fails is reported as `routing.iptables_delete` (or
 `routing.delete_rule`, `routing.delete_route`, or `routing.delete_address` for

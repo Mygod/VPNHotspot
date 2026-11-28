@@ -224,11 +224,24 @@ client gets no immediate retry, so an external component that keeps aborting
 listeners cannot drive a rebuild loop. NAT66 UDP, IPv4 DNS, and ICMP for that
 MAC are unaffected.
 
-If it was the session's last NAT66 listener, the reconcile commits no NAT66
-capability. Session-level NAT66 interception and the ICMP Echo registration are
-then withdrawn too, as in the empty-client deferred state, and NAT66 is not
-disabled for the session. Listeners return on the next replacement. ICMP Echo
-does not, because only NAT66 startup registers it.
+If it was the session's last NAT66 listener while clients remain, the reconcile
+commits no NAT66 capability. The session then disables NAT66 the way
+`replace_config` does when a replacement commits no NAT66 listener:
+
+- it reconciles routing again without `ipv6_nat`;
+- it publishes `ipv6_nat` as unset in the shared config;
+- it stops the NAT66 runtime. That drops the ICMP Echo registration, ends the
+  RA task, and withdraws the advertised gateway prefix with a zero-lifetime RA.
+
+Otherwise the RA task would keep advertising a gateway whose address and
+interception were withdrawn. NAT66 then stays disabled for the rest of the
+session, as after a replacement that commits nothing; a session restart brings
+it back.
+
+The release reconciles from a snapshot of the session config and does not hold
+the config lock across routing, so DNS and NAT66 work for other clients does not
+wait on `iptables-restore`. Nothing is published until routing has committed,
+and only the NAT66 disable publishes anything.
 
 Connection setup failures caused by the remote path are logged and consumed.
 When `android_setsocknetwork` reports `ENONET`, the selected upstream network
@@ -639,7 +652,9 @@ Session startup treats total NAT66 startup failure as optional at the session
 level: if clients are present and NAT66 commits no TCP or UDP listener, it
 disables `ipv6_nat` in the shared config and starts routing without NAT66
 interception. If there are no clients yet, NAT66 remains eligible for a later
-replacement instead of being treated as failed.
+replacement instead of being treated as failed. Releasing the session's last
+NAT66 listener after a terminal listener error disables NAT66 the same way; see
+[TCP](#tcp).
 
 ## Cleanup
 

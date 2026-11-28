@@ -233,8 +233,12 @@ impl Session {
     }
 
     /// Withdraws routing for DNS and NAT66 listeners whose loop ended on a terminal error,
-    /// reconciling the current config against the remaining listeners like a replacement that
-    /// commits fewer ports. The next replacement starts a new listener for the affected MAC.
+    /// reconciling an unchanged config snapshot against the remaining listeners like a replacement
+    /// that commits fewer ports. The config lock is not held across routing, because nothing is
+    /// published unless NAT66 is disabled, and that is published only after routing commits. The
+    /// next replacement starts a new listener for the affected MAC. If no NAT66 listener remains
+    /// committed, NAT66 is disabled for the session as `replace_config` disables it, which also
+    /// stops its router advertisements.
     pub(crate) async fn release_closed_listeners(&mut self) {
         let dns_released = self.dns.release_closed_listeners();
         let nat66_released = self
@@ -244,32 +248,56 @@ impl Session {
         if !dns_released && !nat66_released {
             return;
         }
-        let current = self.config.lock().await;
-        let candidate_ports = SessionPorts {
-            dns: self.dns.ports(),
-            ipv6_nat: candidate_ipv6_nat_ports(&current, self.nat66.as_ref()),
-        };
-        match self
-            .routing
-            .replace(&current, &current, self.downstream_ipv4, candidate_ports)
-            .await
-        {
-            Ok(committed_ports) => {
-                self.dns.retain_ports(&committed_ports.dns);
-                if current.ipv6_nat.is_none() || has_client_scoped_ipv6_nat_demand(&current) {
-                    if let Some(nat66) = self.nat66.as_mut() {
-                        nat66.retain_ports(committed_ports.ipv6_nat.as_ref());
-                    }
+        let snapshot = self.config.lock().await.clone();
+        let result: io::Result<()> = async {
+            let candidate_ports = SessionPorts {
+                dns: self.dns.ports(),
+                ipv6_nat: candidate_ipv6_nat_ports(&snapshot, self.nat66.as_ref()),
+            };
+            let committed_ports = self
+                .routing
+                .replace(&snapshot, &snapshot, self.downstream_ipv4, candidate_ports)
+                .await?;
+            self.dns.retain_ports(&committed_ports.dns);
+            if snapshot.ipv6_nat.is_none() || has_client_scoped_ipv6_nat_demand(&snapshot) {
+                if let Some(nat66) = self.nat66.as_mut() {
+                    nat66.retain_ports(committed_ports.ipv6_nat.as_ref());
                 }
             }
-            Err(e) => report::report_for(
+            if self.nat66.is_none()
+                || !should_disable_uncommitted_ipv6_nat(&snapshot, &committed_ports)
+            {
+                return Ok(());
+            }
+            let mut config = snapshot.clone();
+            config.ipv6_nat = None;
+            let ports = SessionPorts {
+                dns: self.dns.ports(),
+                ipv6_nat: None,
+            };
+            let committed_ports = self
+                .routing
+                .replace(&snapshot, &config, self.downstream_ipv4, ports)
+                .await?;
+            self.dns.retain_ports(&committed_ports.dns);
+            self.config.lock().await.ipv6_nat = None;
+            if let Some(nat66) = self.nat66.take() {
+                nat66
+                    .stop(self.routing.request_connection(), &snapshot, true)
+                    .await;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            report::report_for(
                 Some(self.call_id),
                 daemon_io_error_report_with_details(
                     "session.release_listener",
                     e,
-                    [("downstream", current.downstream.clone())],
+                    [("downstream", snapshot.downstream.clone())],
                 ),
-            ),
+            );
         }
     }
 
