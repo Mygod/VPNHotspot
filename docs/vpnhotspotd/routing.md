@@ -768,7 +768,9 @@ memory exhaustion or an LSM denial. For UDP it is an LSM receive denial (see
 closed and wakes the session-control task. That task, in the same order as
 replacement and stop, releases the runtime and reconciles routing from the
 current config with that MAC/protocol port removed from the committed DNS or
-NAT66 ports. Nothing is added.
+NAT66 ports. The released port adds no state. The release runs the same full
+reconcile as a replacement, though, so it can also apply any desired mutation
+that an earlier reconcile failed to install, as every reconcile does.
 
 For a DNS listener, the reconcile deletes that MAC/protocol's
 [redirect and direct-port guard](#ipv4-dns-redirect):
@@ -801,11 +803,16 @@ For a NAT66 listener, the reconcile deletes:
   more, and stops the NAT66 runtime. Stopping it sends the zero-lifetime RA
   withdrawal described in [NAT66](nat66.md#router-advertisements).
 
-A deletion that fails is reported as `routing.iptables_delete` (or
-`routing.delete_rule`, `routing.delete_route`, or `routing.delete_address` for
-netlink state). It stays in the applied set, so the next reconcile or session
-stop retries it. The next replacement re-adds the MAC/protocol rule with a new
-listener port. The rules are the same deterministic rules as above, so normal
+A netlink deletion that fails for any reason other than missing state is
+reported as `routing.delete_rule`, `routing.delete_route`, or
+`routing.delete_address`. It stays in the applied set, so the next reconcile or
+session stop retries it. An iptables deletion is retained and reported as
+`routing.iptables_delete` only when `ip6tables-restore` or `iptables-restore`
+cannot be run. `IptablesRule::delete` treats a nonzero restore exit as success,
+whether the rule was missing or the deletion failed for another reason. Such a
+rule leaves the applied set without a report and is not retried before Clean.
+This predates the listener release path and is a known deferred issue. The next
+replacement re-adds the MAC/protocol rule with a new listener port. The rules are the same deterministic rules as above, so normal
 stop and Clean need no extra handling. If the process dies between the loop
 exit and the reconcile, the stale rule targets a released port until Clean
 flushes the DNS or NAT66 chains.
