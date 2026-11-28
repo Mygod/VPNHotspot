@@ -45,7 +45,7 @@ impl Session {
                 .with_report_context("session.downstream_ipv4.events")?;
         let mut routing_netlink = netlink::RequestConnection::new()
             .with_report_context("session.downstream_ipv4.netlink")?;
-        let downstream_ipv4 = downstream::wait_ipv4(
+        let (downstream_index, downstream_ipv4) = downstream::wait_ipv4(
             &mut routing_netlink,
             &mut downstream_events,
             &config.downstream,
@@ -84,6 +84,7 @@ impl Session {
             call_id,
             &config,
             downstream_ipv4,
+            downstream_index,
             candidate_ports,
             routing_netlink,
         )

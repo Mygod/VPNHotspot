@@ -158,6 +158,14 @@ pub(crate) struct Runtime {
     downstream_ipv4: DownstreamIpv4,
     ipv6_nat_intercept_mode: Option<Ipv6NatInterceptMode>,
     local_ipv6: Option<LocalIpv6>,
+    /// Downstream ifindex resolved once at session start, used as the metric of this session's
+    /// `local ::/0 dev lo table 900` route. Every NAT66 session installs that route, and a distinct
+    /// metric gives each session its own copy that only it replaces or deletes; the applied
+    /// mutation keeps the metric, so deletion works after the interface is gone or re-created.
+    /// Linux never assigns ifindex 0, so the metric is never the delete-any-metric wildcard.
+    /// Source:
+    /// https://android.googlesource.com/kernel/common/+/25ba973146002603d523f6160b0e663c5da2a21b/net/core/dev.c#9679
+    downstream_index: u32,
     applied: Vec<RoutingMutation>,
     connection: netlink::RequestConnection,
 }
@@ -167,6 +175,7 @@ impl Runtime {
         call_id: u64,
         config: &SessionConfig,
         downstream_ipv4: DownstreamIpv4,
+        downstream_index: u32,
         ports: SessionPorts,
         connection: netlink::RequestConnection,
     ) -> (Self, SessionPorts) {
@@ -176,6 +185,7 @@ impl Runtime {
             downstream_ipv4,
             ipv6_nat_intercept_mode: None,
             local_ipv6: None,
+            downstream_index,
             applied: Vec::new(),
             connection,
         };

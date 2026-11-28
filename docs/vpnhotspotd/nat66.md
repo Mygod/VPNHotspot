@@ -236,7 +236,10 @@ commits no NAT66 capability. The session then disables NAT66 the way
 Otherwise the RA task would keep advertising a gateway whose address and
 interception were withdrawn. NAT66 then stays disabled for the rest of the
 session, as after a replacement that commits nothing; a session restart brings
-it back.
+it back. Withdrawing this session's NAT66 routing deletes only its own table-900
+local route. Each NAT66 session owns a copy keyed by its downstream ifindex (see
+[routing](routing.md#nat66-routes-address-and-policy-rule)), so other NAT66
+downstreams keep local delivery.
 
 The release reconciles from a snapshot of the session config and does not hold
 the config lock across routing, so DNS and NAT66 work for other clients does not

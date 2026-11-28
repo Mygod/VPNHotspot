@@ -286,7 +286,15 @@ External mutations:
 - replace IPv6 address on the downstream:
   `<nat66-gateway>/<prefix-len> dev <downstream>`
 - replace IPv6 local route in table 900:
-  `local ::/0 dev lo table 900`
+  `local ::/0 dev lo table 900 metric <downstream-ifindex>`. The metric is the
+  downstream ifindex resolved once at session start, while waiting for the
+  downstream IPv4 address, and sent as `RTA_PRIORITY`. Every NAT66 session
+  needs this route. Linux treats IPv6 routes as the same entry only at the same
+  metric, and a replace with `NLM_F_CREATE` adds a new entry when no same-metric
+  route exists. So each session owns a distinct copy, and one session replacing
+  or deleting its route never touches another downstream's copy. Linux never
+  assigns ifindex 0, so the metric is never the wildcard that a metric-0 delete
+  would be.
 - NAT66 daemon policy-rule priority is `20600` on API 31+ and `17600` on
   API 29..30.
 - in protocol-rule mode, replace one IPv6 policy rule per active NAT66
@@ -300,11 +308,19 @@ External mutations:
 
 Rollback:
 
-- delete the same route, address, local route, and policy rule.
+- delete the same route, address, local route, and policy rule. The local-route
+  delete always carries the session's metric from the applied mutation, so it
+  removes only that session's copy even after the downstream interface is gone
+  or re-created; a metric-0 delete would match any metric.
 
 Clean:
 
-- flush IPv6 routes from table 900.
+- flush IPv6 routes from table 900, which removes every session's local route
+  whatever its metric, including routes left behind by process death. Until
+  Clean, a route left by a dead daemon is harmless: it only provides local
+  delivery for policy rules that select table 900. A later session that gets
+  the same ifindex replaces it in place, and one with a different ifindex adds
+  its own copy.
 - reconstruct `<nat66-prefix>` and `<nat66-gateway>` for every current
   interface from the Clean prefix seed, then delete the gateway address and
   table 97 route for each interface.
@@ -797,7 +813,9 @@ For a NAT66 listener, the reconcile deletes:
 - when no TCP or UDP listener remains in the session: every NAT66 section here
   whose condition is a committed TCP or UDP capability, plus the ICMP Echo
   NFQUEUE rule. That includes the
-  [client NAT66 allow rules](#client-nat66-allow-rules). If clients remain, the
+  [client NAT66 allow rules](#client-nat66-allow-rules) and this session's
+  `local ::/0 dev lo table 900 metric <downstream-ifindex>` route. Other NAT66
+  downstreams keep their own copies of that route. If clients remain, the
   session then disables NAT66 as a replacement that commits no NAT66 listener
   does. It reconciles again without `ipv6_nat`, which by then removes nothing
   more, and stops the NAT66 runtime. Stopping it sends the zero-lifetime RA

@@ -115,6 +115,7 @@ pub(super) async fn clean_ip(
             prefix_len: prefix.network_length(),
             interface,
             table: ANDROID_ROUTE_TABLE_LOCAL_NETWORK,
+            metric: None,
         };
         if let Err(e) = apply_route_command(connection, &route).await {
             if !is_missing(&e) {
