@@ -131,7 +131,10 @@ The DNS and NAT66 per-MAC TCP accept loops classify accept errors the same way:
 - `InvalidInput` (`EINVAL`) is terminal. Linux `inet_csk_accept` returns it once
   the socket has left `TCP_LISTEN`, for example after an external
   `SOCK_DESTROY`. A closed socket keeps polling `EPOLLHUP`, which Tokio reports
-  as readable, so retrying would spin. The loop reports it once and exits;
+  as readable, so retrying would spin. The loop reports it once and exits. The
+  NAT66 loop also requires `SO_ACCEPTCONN` not to read true, because bionic's
+  `accept4` can fail one accepted connection with an fwmarkd error; a socket
+  that still reads as listening gets a non-terminal report instead;
 - other errors are reported and the loop keeps accepting.
 
 Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with the

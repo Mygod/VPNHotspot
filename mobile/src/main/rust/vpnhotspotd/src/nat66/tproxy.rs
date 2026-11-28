@@ -41,24 +41,29 @@ pub(super) fn socket_cookie(socket: &impl AsFd) -> io::Result<u64> {
     getsockopt(socket, SOL_SOCKET, SO_COOKIE).map(u64::from_ne_bytes)
 }
 
-/// Report details for a TCP listener whose accept failed with `EINVAL`, which Linux
-/// `inet_csk_accept` returns once the socket has left `TCP_LISTEN`. A probe that fails records its
-/// own error instead of replacing the accept error. Reading `SO_ERROR` clears it, so call this
-/// only when the listener is about to be released.
+/// Report details for a TCP listener whose accept failed with `EINVAL` and whose `SO_ACCEPTCONN`
+/// read, passed as `listening`, did not return true. Linux `inet_csk_accept` returns `EINVAL` once
+/// the socket has left `TCP_LISTEN`. Bionic's `accept4` dispatches to `netdClientAccept4`, which
+/// can also fail one already-accepted connection with an fwmarkd error, so `EINVAL` alone does
+/// not prove the listener closed. A probe that fails records its own error instead of replacing
+/// the accept error. Reading `SO_ERROR` clears it, so call this only when the listener is about to
+/// be released.
 ///
 /// `tcpi_state` is the first byte of `struct tcp_info`, and Linux `do_tcp_getsockopt` copies
 /// `min(optlen, sizeof(struct tcp_info))` bytes, so a one-byte read returns only the TCP state.
 /// Sources:
 /// https://android.googlesource.com/kernel/common/+/706f5cbcffa635b6b44e8b36102240b184df6fac/net/ipv4/inet_connection_sock.c#662
 /// https://android.googlesource.com/kernel/common/+/706f5cbcffa635b6b44e8b36102240b184df6fac/net/ipv4/tcp.c#4389
+/// https://android.googlesource.com/platform/system/netd/+/android-17.0.0_r1/client/NetdClient.cpp#127
 pub(super) fn closed_listener_details(
     listener: &TokioTcpListener,
+    listening: io::Result<bool>,
     created: Instant,
     created_cookie: &io::Result<u64>,
 ) -> [(&'static str, String); 7] {
     let socket = SockRef::from(listener);
     [
-        ("so_acceptconn", describe(socket.is_listener())),
+        ("so_acceptconn", describe(listening)),
         (
             "tcpi_state",
             describe(getsockopt(listener, IPPROTO_TCP, TCP_INFO).map(|[state]: [u8; 1]| state)),

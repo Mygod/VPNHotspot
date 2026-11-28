@@ -24,18 +24,20 @@ use vpnhotspotd::shared::model::{
 use vpnhotspotd::shared::nat66_counter::{Nat66CounterSource, Nat66Counters};
 use vpnhotspotd::shared::protocol::IoErrorReportExt;
 
-pub(crate) fn spawn_loop(
+pub(super) fn spawn_loop(
+    runtime: &super::Runtime,
     listener: TcpListener,
     port: u16,
-    config: Arc<Mutex<SessionConfig>>,
+    downstream: String,
     stop: CancellationToken,
-    counters: Nat66Counters,
-    dns: dns::CounterSink,
     mac: [u8; 6],
 ) -> io::Result<()> {
     let created = Instant::now();
     let created_cookie = tproxy::socket_cookie(&listener);
     let listener = TokioTcpListener::from_std(listener)?;
+    let config = runtime.shared.clone();
+    let counters = runtime.counters.clone();
+    let dns = runtime.dns.clone();
     spawn(async move {
         loop {
             select! {
@@ -80,20 +82,30 @@ pub(crate) fn spawn_loop(
                                 continue;
                             }
                             let mut details = vec![
-                                ("downstream", config.lock().await.downstream.clone()),
+                                ("downstream", downstream.clone()),
                                 ("mac", mac_string(&mac)),
                                 ("port", port.to_string()),
                             ];
-                            // EINVAL means the socket has left TCP_LISTEN. A closed socket polls
-                            // EPOLLHUP, which Tokio keeps reporting as readable, so the error would
-                            // repeat without waiting: report it once and release the listener.
-                            let terminal = e.kind() == io::ErrorKind::InvalidInput;
-                            if terminal {
-                                details.extend(tproxy::closed_listener_details(
+                            // The kernel returns EINVAL once the socket has left TCP_LISTEN, and a
+                            // closed socket polls EPOLLHUP, which Tokio keeps reporting as
+                            // readable, so the error would repeat without waiting. Bionic's
+                            // accept4 can also fail one accepted connection with an fwmarkd
+                            // error, so only a socket that no longer reads as listening releases
+                            // the listener.
+                            let listening = (e.kind() == io::ErrorKind::InvalidInput)
+                                .then(|| SockRef::from(&listener).is_listener());
+                            let terminal = listening
+                                .as_ref()
+                                .is_some_and(|listening| !matches!(listening, Ok(true)));
+                            match listening {
+                                Some(Ok(true)) => details.push(("so_acceptconn", true.to_string())),
+                                Some(listening) => details.extend(tproxy::closed_listener_details(
                                     &listener,
+                                    listening,
                                     created,
                                     &created_cookie,
-                                ));
+                                )),
+                                None => {}
                             }
                             report::io_with_details("nat66.tcp_accept", e, details);
                             if terminal {

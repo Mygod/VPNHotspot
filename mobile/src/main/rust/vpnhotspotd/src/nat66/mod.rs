@@ -277,12 +277,11 @@ impl Runtime {
         match tproxy::create_tcp_listener(config.reply_mark).and_then(|listener| {
             let port = listener.local_addr()?.port();
             tcp::spawn_loop(
+                self,
                 listener,
                 port,
-                self.shared.clone(),
+                config.downstream.clone(),
                 stop.clone(),
-                self.counters.clone(),
-                self.dns.clone(),
                 mac,
             )?;
             Ok(port)

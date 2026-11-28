@@ -155,14 +155,21 @@ context for accepted connections. The TCP runtime:
 The listener's accept loop follows the shared
 [TCP accept classification](errors.md#tcp-accept-loops). Non-transient accept
 errors are reported as `nat66.tcp_accept` with downstream, MAC, and listener
-port. `EINVAL` means the listener has left `TCP_LISTEN`. The observed cause is
-an abort from outside the daemon, such as `SOCK_DESTROY` reaching `tcp_abort`
-during a downstream teardown. That error is terminal: the loop reports it once
-and exits, releasing the listener fd. Before releasing it, the loop reads the
-listener's state into the report:
+port. The downstream name is captured when the listener starts, because it is
+immutable for the session, so reporting never waits on the session config
+lock. From the kernel, `EINVAL` means the listener has left `TCP_LISTEN`. The
+likely cause is an abort from outside the daemon, such as `SOCK_DESTROY`
+reaching `tcp_abort` during a downstream teardown, but nothing has tied a
+specific component to it. Bionic's `accept4` also dispatches to
+`netdClientAccept4`, which can fail one already-accepted connection with an
+fwmarkd error. So `EINVAL` is terminal only when `SO_ACCEPTCONN` then does not
+read true (false, or the read fails). A socket that still reads as listening
+gets a non-terminal report with `so_acceptconn` set to `true`, and the loop keeps
+accepting. On a terminal error the loop reports once and exits, releasing the
+listener fd. Before releasing it, the loop reads the listener's state into the
+report:
 
-- `so_acceptconn`: `SO_ACCEPTCONN`, whether the socket is still marked as
-  listening;
+- `so_acceptconn`: the `SO_ACCEPTCONN` read that made the error terminal;
 - `tcpi_state`: `TCP_INFO.tcpi_state`, where `10` is `TCP_LISTEN` and `7` is
   `TCP_CLOSE`;
 - `so_error`: the pending `SO_ERROR`, which the read clears. `ECONNABORTED`
