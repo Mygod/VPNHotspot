@@ -240,7 +240,10 @@ commits no NAT66 capability. The session then disables NAT66 the way
 Otherwise the RA task would keep advertising a gateway whose address and
 interception were withdrawn. NAT66 then stays disabled for the rest of the
 session, as after a replacement that commits nothing; a session restart brings
-it back. Withdrawing this session's NAT66 routing deletes only its own table-900
+it back. Until then, IPv6 on that downstream behaves as in System mode and can
+bypass the VPN; see
+[Disabled NAT66 In NAT Mode](#disabled-nat66-in-nat-mode). Withdrawing this
+session's NAT66 routing deletes only its own table-900
 local route. Each NAT66 session owns a copy keyed by its downstream ifindex (see
 [routing](routing.md#nat66-routes-address-and-policy-rule)), so other NAT66
 downstreams keep local delivery.
@@ -662,6 +665,26 @@ interception. If there are no clients yet, NAT66 remains eligible for a later
 replacement instead of being treated as failed. Releasing the session's last
 NAT66 listener after a terminal listener error disables NAT66 the same way; see
 [TCP](#tcp).
+
+### Disabled NAT66 In NAT Mode
+
+Three triggers disable NAT66 for a session while the app's IPv6 mode is NAT:
+
+- session startup commits no TCP or UDP listener while clients are present;
+- a replacement commits none;
+- releasing the session's last NAT66 listener after terminal listener errors.
+
+The session then runs like System mode for IPv6. The app sets `ipv6_block` only
+in Block mode, so nothing replaces the NAT66 forwarding rejects or the RA task's
+suppression of other downstream prefixes, both of which the disable withdrew. If
+the upstream has native IPv6, Android's own IPv6 tethering can then give clients
+addresses whose traffic bypasses the VPN, until the session restarts.
+
+This is a deliberate best-effort fallback rather than a fail-closed block. It is
+never silent: every cause first produces a structured nonfatal report, such as
+`nat66.tcp_start`, `nat66.udp_start`, a `routing.apply*` failure,
+`nat66.tcp_accept`, or `nat66.udp_recv`, which the app shows as a snackbar or
+toast.
 
 ## Cleanup
 

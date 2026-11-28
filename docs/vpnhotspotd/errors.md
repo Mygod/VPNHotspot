@@ -161,7 +161,11 @@ TPROXY rule. The next replacement then starts a new listener, and the other
 protocol's listener for that MAC is unaffected. The exception is the session's
 last committed NAT66 listener. Releasing it disables NAT66 for the session, and
 NAT66 stays off until the session restarts; client or config updates do not
-bring it back. See [NAT66](nat66.md#tcp).
+bring it back. Startup or a replacement that commits no NAT66 listener disables
+it the same way. In NAT mode the downstream then behaves as in System mode, and
+native IPv6 can bypass the VPN. The reports of the failures that caused the
+disable are the user's signal; see
+[Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
 
 The DNS and NAT66 UDP listener loops end the same way on `EACCES` or `EPERM`
 from a receive. The LSM `socket_recvmsg` hook runs before the protocol receive,

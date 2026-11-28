@@ -491,6 +491,14 @@ gateway is refused as before. If its insert fails, nothing of it is installed.
 Process death leaves these rules in place until Clean, which flushes and deletes
 the NAT66 filter chains.
 
+These rules exist only while NAT66 has a committed capability. Three triggers
+disable NAT66 while the app's IPv6 mode is NAT: startup commits no listener with
+clients present, a replacement commits none, or the session's last listener is
+released after terminal listener errors. After any of them the rules are gone,
+and NAT mode sets no `ipv6_block` rules in their place. Android's own IPv6
+tethering can then forward native IPv6 that bypasses the VPN until the session
+restarts. See [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
+
 The mark value is `DAEMON_REPLY_MARK/DAEMON_REPLY_MARK_MASK`.
 
 ### NAT66 ACL Gate
@@ -819,7 +827,10 @@ For a NAT66 listener, the reconcile deletes:
   session then disables NAT66 as a replacement that commits no NAT66 listener
   does. It reconciles again without `ipv6_nat`, which by then removes nothing
   more, and stops the NAT66 runtime. Stopping it sends the zero-lifetime RA
-  withdrawal described in [NAT66](nat66.md#router-advertisements).
+  withdrawal described in [NAT66](nat66.md#router-advertisements). In NAT mode
+  the downstream then has no NAT66 forwarding rejects and no daemon RA
+  suppression, so it behaves as in System mode. See
+  [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
 
 A netlink deletion that fails for any reason other than missing state is
 reported as `routing.delete_rule`, `routing.delete_route`, or
