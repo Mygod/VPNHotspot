@@ -158,7 +158,10 @@ The `dns.tcp_accept` report also carries the `SO_ACCEPTCONN` read as
 `so_acceptconn`. After a terminal error the session releases the listener and
 withdraws its routing: the DNS redirect and direct-port guard, or the NAT66
 TPROXY rule. The next replacement then starts a new listener, and the other
-protocol's listener for that MAC is unaffected.
+protocol's listener for that MAC is unaffected. The exception is the session's
+last committed NAT66 listener. Releasing it disables NAT66 for the session, and
+NAT66 stays off until the session restarts; client or config updates do not
+bring it back. See [NAT66](nat66.md#tcp).
 
 The DNS and NAT66 UDP listener loops end the same way on `EACCES` or `EPERM`
 from a receive. The LSM `socket_recvmsg` hook runs before the protocol receive,
