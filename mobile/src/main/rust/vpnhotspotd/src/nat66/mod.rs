@@ -278,6 +278,7 @@ impl Runtime {
             let port = listener.local_addr()?.port();
             tcp::spawn_loop(
                 listener,
+                port,
                 self.shared.clone(),
                 stop.clone(),
                 self.counters.clone(),

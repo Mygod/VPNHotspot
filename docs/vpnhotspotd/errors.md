@@ -113,11 +113,33 @@ Unexpected background failures should become structured nonfatal reports.
 Cancellation is not an error by itself. If a call is cancelled and the failing
 operation returns `Interrupted`, the call task should finish without sending a
 terminal error. Background tasks tied to a stop token should exit quietly when
-that token is cancelled. DNS TCP accept also re-checks its stop token before
-reporting accept errors and retries transient active-listener errors.
+that token is cancelled. The DNS and NAT66 TCP accept loops also re-check their
+stop token before reporting accept errors and retry transient active-listener
+errors.
 
 If cancellation exposes an unexpected cleanup or channel failure, report that
 failure only when it affects daemon-owned state or indicates a broken invariant.
+
+## TCP Accept Loops
+
+The DNS and NAT66 per-MAC TCP accept loops classify accept errors the same way:
+
+- after stop-token cancellation, any error is teardown and the loop exits
+  quietly;
+- `Interrupted` and `ConnectionAborted` are transient and retried without a
+  report;
+- `InvalidInput` (`EINVAL`) is terminal. Linux `inet_csk_accept` returns it once
+  the socket has left `TCP_LISTEN`, for example after an external
+  `SOCK_DESTROY`. A closed socket keeps polling `EPOLLHUP`, which Tokio reports
+  as readable, so retrying would spin. The loop reports it once and exits;
+- other errors are reported and the loop keeps accepting.
+
+Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with the
+downstream, MAC, and listener port. A terminal `nat66.tcp_accept` report also
+carries the listener-state diagnostics described in
+[NAT66](nat66.md#tcp). After a terminal error the MAC keeps its committed
+capability, so its redirect or TPROXY rule targets a released port until the
+client leaves the session or the session stops.
 
 ## Best-Effort Cleanup
 

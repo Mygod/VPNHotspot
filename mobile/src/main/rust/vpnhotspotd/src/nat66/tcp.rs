@@ -3,6 +3,7 @@ use std::net::{SocketAddr, SocketAddrV6, TcpListener};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use socket2::SockRef;
 use tokio::io::{copy, AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -12,6 +13,7 @@ use tokio::sync::Mutex;
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
+use super::tproxy;
 use crate::dns::{self, DNS_PORT};
 use crate::report;
 use crate::socket::{is_connection_closed, is_route_unreachable};
@@ -24,12 +26,15 @@ use vpnhotspotd::shared::protocol::IoErrorReportExt;
 
 pub(crate) fn spawn_loop(
     listener: TcpListener,
+    port: u16,
     config: Arc<Mutex<SessionConfig>>,
     stop: CancellationToken,
     counters: Nat66Counters,
     dns: dns::CounterSink,
     mac: [u8; 6],
 ) -> io::Result<()> {
+    let created = Instant::now();
+    let created_cookie = tproxy::socket_cookie(&listener);
     let listener = TokioTcpListener::from_std(listener)?;
     spawn(async move {
         loop {
@@ -64,7 +69,37 @@ pub(crate) fn spawn_loop(
                                 }
                             });
                         }
-                        Err(e) => report::io("nat66.tcp_accept", e),
+                        Err(e) => {
+                            if stop.is_cancelled() {
+                                break;
+                            }
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                            ) {
+                                continue;
+                            }
+                            let mut details = vec![
+                                ("downstream", config.lock().await.downstream.clone()),
+                                ("mac", mac_string(&mac)),
+                                ("port", port.to_string()),
+                            ];
+                            // EINVAL means the socket has left TCP_LISTEN. A closed socket polls
+                            // EPOLLHUP, which Tokio keeps reporting as readable, so the error would
+                            // repeat without waiting: report it once and release the listener.
+                            let terminal = e.kind() == io::ErrorKind::InvalidInput;
+                            if terminal {
+                                details.extend(tproxy::closed_listener_details(
+                                    &listener,
+                                    created,
+                                    &created_cookie,
+                                ));
+                            }
+                            report::io_with_details("nat66.tcp_accept", e, details);
+                            if terminal {
+                                break;
+                            }
+                        }
                     }
                 }
             }

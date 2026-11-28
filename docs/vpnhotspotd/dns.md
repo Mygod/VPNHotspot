@@ -118,4 +118,10 @@ capability. If a listener was staged but routing did not commit the matching
 MAC redirect and direct-port guard, the staged listener is cancelled before the
 session publishes committed capabilities. A TCP listener accept failure after
 cancellation is treated as teardown; transient active-listener accept failures
-are retried.
+are retried. An `EINVAL` accept failure means the listener socket has left
+`TCP_LISTEN` and can never accept again, so the loop reports `dns.tcp_accept`
+once and exits instead of spinning on the closed socket's persistent readiness.
+That MAC's TCP DNS redirect then targets a released port until the client leaves
+the session or the session stops; its UDP DNS listener is unaffected. NAT66 TCP
+listeners share this classification; see
+[Errors](errors.md#tcp-accept-loops).

@@ -152,6 +152,43 @@ context for accepted connections. The TCP runtime:
 - connects an upstream TCP socket on that network;
 - relays bytes bidirectionally, preserving TCP half-close semantics.
 
+The listener's accept loop follows the shared
+[TCP accept classification](errors.md#tcp-accept-loops). Non-transient accept
+errors are reported as `nat66.tcp_accept` with downstream, MAC, and listener
+port. `EINVAL` means the listener has left `TCP_LISTEN`. The observed cause is
+an abort from outside the daemon, such as `SOCK_DESTROY` reaching `tcp_abort`
+during a downstream teardown. That error is terminal: the loop reports it once
+and exits, releasing the listener fd. Before releasing it, the loop reads the
+listener's state into the report:
+
+- `so_acceptconn`: `SO_ACCEPTCONN`, whether the socket is still marked as
+  listening;
+- `tcpi_state`: `TCP_INFO.tcpi_state`, where `10` is `TCP_LISTEN` and `7` is
+  `TCP_CLOSE`;
+- `so_error`: the pending `SO_ERROR`, which the read clears. `ECONNABORTED`
+  points to `tcp_abort` (the `SOCK_DESTROY` path), and `0` points to
+  `shutdown` or a disconnect;
+- `so_cookie` and `created_so_cookie`: `SO_COOKIE` now and as read when the
+  listener was created. Equal values rule out the fd naming a different socket;
+- `local_address`: the current `getsockname` address;
+- `age_ms`: time since the listener was created.
+
+Each probe that fails records `unavailable: <error>` in its own value without
+replacing the accept error. For example, kernels without `SO_COOKIE` report
+`ENOPROTOOPT` there.
+
+After a terminal accept error, that client's IPv6 TCP is no longer proxied,
+including TCP DNS to the NAT66 gateway, which the same listener serves. The
+client runtime keeps its committed TCP port, so its MAC-scoped TPROXY rule
+points at a released port. The kernel already unhashed the listener and
+released its ephemeral port when it left `TCP_LISTEN`. TPROXY finds no
+transparent listener there and drops new connections from that client. If a
+later NAT66 TCP listener is assigned the same port, those connections reach it
+under that listener's MAC attribution instead. A new listener is created only
+when the client leaves the committed client set and returns, or when the
+session restarts. Already-accepted connections are separate sockets and keep
+relaying. NAT66 UDP, IPv4 DNS, and ICMP for that MAC are unaffected.
+
 Connection setup failures caused by the remote path are logged and consumed.
 When `android_setsocknetwork` reports `ENONET`, the selected upstream network
 handle has already disappeared; the connection is logged and dropped because no
@@ -229,6 +266,14 @@ socket. Association tasks report activity and close events back to the listener
 over an internal channel. If an association closes, the listener removes it only
 when the close event matches the current association ID for that key; stale
 close events from an older task must not remove a newer association.
+
+Listener receive errors other than `WouldBlock` and `Interrupted` are reported
+as `nat66.udp_recv`, and the listener waits for readiness again. UDP has no
+counterpart to the terminal TCP accept state. Each receive error either consumes
+its datagram or returns a pending `SO_ERROR` that the read clears. The next
+`EAGAIN` then clears Tokio readiness. A UDP socket polls `EPOLLHUP` only after
+both directions are shut down, which the daemon never does to its listener, so
+a repeated error cannot spin the loop.
 
 The control process owns one reply socket pool for every NAT66 UDP listener in
 every session. Its reply mark is immutable, and it serializes create-or-reuse
@@ -509,6 +554,9 @@ NAT66 startup is best effort across these pieces:
 
 - Per-MAC TCP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
+- A terminal per-MAC TCP accept error (`EINVAL`) is reported once with
+  listener-state diagnostics. That MAC loses IPv6 TCP proxying until it leaves
+  the committed client set or the session stops; see [TCP](#tcp).
 - Per-MAC UDP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
 - RA task setup failure is nonfatal; existing NAT66 interception may continue,
