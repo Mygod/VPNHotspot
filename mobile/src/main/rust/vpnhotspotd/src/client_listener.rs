@@ -1,33 +1,33 @@
+//! Per-MAC TCP and UDP listener handles owned by the DNS and NAT66 session runtimes.
+
 use std::io;
+use std::net::IpAddr;
 
 use tokio_util::sync::CancellationToken;
 
 use crate::report;
-use vpnhotspotd::shared::model::{mac_string, ClientIpv6NatPorts};
+use vpnhotspotd::shared::model::mac_string;
 use vpnhotspotd::shared::protocol::daemon_io_error_report_with_details;
 
-pub(super) struct ClientRuntime {
-    pub(super) tcp: Option<ClientListenerRuntime>,
-    pub(super) udp: Option<ClientListenerRuntime>,
+pub(crate) struct ClientRuntime {
+    pub(crate) tcp: Option<ClientListenerRuntime>,
+    pub(crate) udp: Option<ClientListenerRuntime>,
 }
 
-pub(super) struct ClientListenerRuntime {
-    pub(super) port: u16,
-    pub(super) stop: CancellationToken,
+pub(crate) struct ClientListenerRuntime {
+    pub(crate) port: u16,
+    pub(crate) stop: CancellationToken,
 }
 
 impl ClientRuntime {
-    pub(super) fn ports(&self, mac: [u8; 6]) -> Option<ClientIpv6NatPorts> {
+    /// TCP and UDP listener ports, or `None` when the client has neither listener.
+    pub(crate) fn ports(&self) -> Option<(Option<u16>, Option<u16>)> {
         let tcp = self.tcp.as_ref().map(|runtime| runtime.port);
         let udp = self.udp.as_ref().map(|runtime| runtime.port);
-        if tcp.is_some() || udp.is_some() {
-            Some(ClientIpv6NatPorts { mac, tcp, udp })
-        } else {
-            None
-        }
+        (tcp.is_some() || udp.is_some()).then_some((tcp, udp))
     }
 
-    pub(super) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         if let Some(runtime) = self.tcp.as_ref() {
             runtime.stop.cancel();
         }
@@ -37,11 +37,11 @@ impl ClientRuntime {
     }
 
     /// Drops each listener runtime whose loop cancelled its own stop token after a terminal error,
-    /// the way `Runtime::retain_ports` drops a capability that routing did not commit, so the next
-    /// `Runtime::replace_clients` starts a new listener. Owner-side cancellation always removes the
+    /// the way the owner's `retain_ports` drops a capability that routing did not commit, so its
+    /// next `replace_clients` starts a new listener. Owner-side cancellation always removes the
     /// runtime in the same step, so a cancelled token still held here came from its own loop, and
     /// a newer listener for the same MAC is never released. Returns whether any was released.
-    pub(super) fn release_closed(&mut self) -> bool {
+    pub(crate) fn release_closed(&mut self) -> bool {
         let mut released = false;
         for runtime in [&mut self.tcp, &mut self.udp] {
             if runtime
@@ -56,11 +56,12 @@ impl ClientRuntime {
     }
 }
 
-pub(super) fn report_client_start_error(
+pub(crate) fn report_start_error(
     call_id: u64,
     context: &str,
     error: io::Error,
     downstream: &str,
+    bind_address: IpAddr,
     mac: [u8; 6],
 ) {
     report::report_for(
@@ -70,6 +71,7 @@ pub(super) fn report_client_start_error(
             error,
             [
                 ("downstream", downstream.to_owned()),
+                ("bind_address", bind_address.to_string()),
                 ("mac", mac_string(&mac)),
             ],
         ),

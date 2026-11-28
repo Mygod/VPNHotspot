@@ -14,20 +14,20 @@ use cidr::Ipv6Inet;
 use crate::{dns, netlink};
 use crate::{platform, report};
 use vpnhotspotd::shared::model::{
-    kernel_release_raw_ipv6_bind_rejection_is_unexpected, mac_string, Ipv6NatPorts, SessionConfig,
+    kernel_release_raw_ipv6_bind_rejection_is_unexpected, mac_string, ClientIpv6NatPorts,
+    Ipv6NatPorts, SessionConfig, DAEMON_TPROXY_ADDRESS,
 };
 use vpnhotspotd::shared::nat66_counter::{Nat66CounterKey, Nat66CounterSource, Nat66Counters};
 use vpnhotspotd::shared::proto::daemon;
 use vpnhotspotd::shared::protocol::daemon_io_error_report_with_details;
 
-mod client;
 mod icmp;
 mod ra;
 mod tcp;
 mod tproxy;
 mod udp;
 
-use client::{report_client_start_error, ClientListenerRuntime, ClientRuntime};
+use crate::client_listener::{report_start_error, ClientListenerRuntime, ClientRuntime};
 pub(crate) use icmp::Dispatcher as IcmpDispatcher;
 use udp::ReplySocketPool;
 
@@ -229,7 +229,12 @@ impl Runtime {
                     client_macs.push(client.mac);
                     self.clients
                         .get(&client.mac)
-                        .and_then(|runtime| runtime.ports(client.mac))
+                        .and_then(ClientRuntime::ports)
+                        .map(|(tcp, udp)| ClientIpv6NatPorts {
+                            mac: client.mac,
+                            tcp,
+                            udp,
+                        })
                 }
             })
             .collect();
@@ -312,11 +317,12 @@ impl Runtime {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),
             Err(e) => {
                 stop.cancel();
-                report_client_start_error(
+                report_start_error(
                     self.call_id,
                     "nat66.tcp_start",
                     e,
                     &config.downstream,
+                    DAEMON_TPROXY_ADDRESS.into(),
                     mac,
                 );
                 None
@@ -334,11 +340,12 @@ impl Runtime {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),
             Err(e) => {
                 stop.cancel();
-                report_client_start_error(
+                report_start_error(
                     self.call_id,
                     "nat66.udp_start",
                     e,
                     &config.downstream,
+                    DAEMON_TPROXY_ADDRESS.into(),
                     mac,
                 );
                 None

@@ -15,18 +15,16 @@ use tokio::sync::{Mutex, Notify};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
+use crate::client_listener::{report_start_error, ClientListenerRuntime, ClientRuntime};
 use crate::report;
 use crate::socket::{
     is_connection_closed, is_route_unreachable, is_udp_reply_unreachable, set_nonblocking,
 };
-use client::{report_start_error, ClientListenerRuntime, ClientRuntime};
 use vpnhotspotd::shared::dns_counter::DnsCounters;
 use vpnhotspotd::shared::dns_wire;
 use vpnhotspotd::shared::listener_error::{is_persistent_receive_error, AcceptError};
 use vpnhotspotd::shared::model::{mac_string, ClientDnsPorts, Network, SessionConfig};
 use vpnhotspotd::shared::proto::daemon;
-
-mod client;
 
 pub(crate) const DNS_PORT: u16 = 53;
 // android/multinetwork.h: ResNsendFlags::ANDROID_RESOLV_NO_RETRY.
@@ -125,7 +123,11 @@ impl Runtime {
     pub(crate) fn ports(&self) -> Vec<ClientDnsPorts> {
         self.clients
             .iter()
-            .filter_map(|(mac, client)| client.ports(*mac))
+            .filter_map(|(&mac, client)| {
+                client
+                    .ports()
+                    .map(|(tcp, udp)| ClientDnsPorts { mac, tcp, udp })
+            })
             .collect()
     }
 
@@ -200,7 +202,14 @@ impl Runtime {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),
             Err(e) => {
                 stop.cancel();
-                report_start_error(self.call_id, "dns.tcp_start", e, &self.downstream, mac);
+                report_start_error(
+                    self.call_id,
+                    "dns.tcp_start",
+                    e,
+                    &self.downstream,
+                    Ipv4Addr::UNSPECIFIED.into(),
+                    mac,
+                );
                 None
             }
         }
@@ -223,7 +232,14 @@ impl Runtime {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),
             Err(e) => {
                 stop.cancel();
-                report_start_error(self.call_id, "dns.udp_start", e, &self.downstream, mac);
+                report_start_error(
+                    self.call_id,
+                    "dns.udp_start",
+                    e,
+                    &self.downstream,
+                    Ipv4Addr::UNSPECIFIED.into(),
+                    mac,
+                );
                 None
             }
         }
