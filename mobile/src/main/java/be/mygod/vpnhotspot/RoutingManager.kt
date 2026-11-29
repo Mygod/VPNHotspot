@@ -144,12 +144,22 @@ abstract class RoutingManager(private val caller: Any, val downstream: String, p
      * Thread safety: needs protection by [monitor]!
      */
     private var routing: Routing? = null
+    /**
+     * Set while [stop] reverts [routing] with this manager still in [active]; completed once it leaves [active], so a
+     * successor for the same downstream joins the teardown instead of reporting double routing. The successor may be
+     * another service taking over an interface the framework moved between modes, or a recreated instance of the same
+     * service whose destroyed predecessor is still tearing down.
+     *
+     * Thread safety: needs protection by [monitor]!
+     */
+    private var stopping: CompletableDeferred<Unit>? = null
     private var isWifi = forceWifi || TetherType.ofInterface(downstream).isWifi
     private var tetherTypeJob: Job? = null
 
     suspend fun start(): Boolean {
         while (true) {
             var clean: CompletableDeferred<Unit>? = null
+            var predecessor: CompletableDeferred<Unit>? = null
             val routing = monitor.withLock {
                 clean = cleaning
                 var routing: Routing? = null
@@ -166,9 +176,12 @@ abstract class RoutingManager(private val caller: Any, val downstream: String, p
                             other
                         }
                         else -> {
-                            val msg = "Double routing detected for $downstream from $caller != ${other.caller}"
-                            Timber.w(RuntimeException(msg))
-                            SmartSnackbar.make(msg).show()
+                            predecessor = other.stopping
+                            if (predecessor == null) {
+                                val msg = "Double routing detected for $downstream from $caller != ${other.caller}"
+                                Timber.w(RuntimeException(msg))
+                                SmartSnackbar.make(msg).show()
+                            }
                             other
                         }
                     }
@@ -176,6 +189,10 @@ abstract class RoutingManager(private val caller: Any, val downstream: String, p
                 routing
             }
             clean?.let {
+                it.await()
+                continue
+            }
+            predecessor?.let {
                 it.await()
                 continue
             }
@@ -231,14 +248,18 @@ abstract class RoutingManager(private val caller: Any, val downstream: String, p
                 started = false
                 routing.also {
                     routing = null
-                    if (it == null) active.remove(downstream, this@RoutingManager)
+                    if (it == null) active.remove(downstream, this@RoutingManager) else stopping = CompletableDeferred()
                 }
             }
         } ?: return
         try {
             routing.revert()
         } finally {
-            monitor.withLock { active.remove(downstream, this@RoutingManager) }
+            monitor.withLock {
+                active.remove(downstream, this@RoutingManager)
+                stopping?.complete(Unit)
+                stopping = null
+            }
         }
     }
 }

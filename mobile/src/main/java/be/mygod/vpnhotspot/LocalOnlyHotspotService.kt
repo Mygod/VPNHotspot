@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import be.mygod.vpnhotspot.App.Companion.app
 import be.mygod.vpnhotspot.net.TetherStates
+import be.mygod.vpnhotspot.net.TetherType
 import be.mygod.vpnhotspot.net.wifi.SoftApConfigurationCompat
 import be.mygod.vpnhotspot.net.wifi.WifiApManager
 import be.mygod.vpnhotspot.net.wifi.WifiApManager.LocalOnlyHotspotEvent
@@ -162,9 +163,16 @@ class LocalOnlyHotspotService : NetlinkNeighbourMonitoringService() {
                                 // Wait for the local-only hotspot interface to appear (the next states with a single
                                 // local-only interface), then take over routing. Replaces the old
                                 // onLocalOnlyInterfacesChanged callback; cancelled once the request ends.
+                                // Wi-Fi Direct groups owned by this device, including the repeater's and other apps',
+                                // are served as local-only too, so they are skipped:
+                                // https://android.googlesource.com/platform/frameworks/base/+/android-11.0.0_r1/packages/Tethering/src/com/android/networkstack/tethering/Tethering.java#1056
+                                // https://android.googlesource.com/platform/packages/modules/Connectivity/+/android-17.0.0_r1/Tethering/src/com/android/networkstack/tethering/Tethering.java#1732
                                 if (ifaceWait == null) ifaceWait = this@coroutineScope.launch {
-                                    val interfaceName =
-                                        TetherStates.flow.mapNotNull { it.localOnly.singleOrNull() }.first()
+                                    val interfaceName = TetherStates.flow.mapNotNull { states ->
+                                        states.localOnly.singleOrNull {
+                                            TetherType.ofInterface(it) != TetherType.WIFI_P2P
+                                        }
+                                    }.first()
                                     updateIface(interfaceName)
                                     BootReceiver.add<LocalOnlyHotspotService>(Starter())
                                     val manager = RoutingManager.LocalOnly(this@LocalOnlyHotspotService, interfaceName)
