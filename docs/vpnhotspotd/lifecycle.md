@@ -24,10 +24,8 @@ Its child processes (`iptables-restore`, `ip6tables-restore`, `ndc`, and `dumpsy
 Kotlin waits outside its controller lock, so the old daemon's remaining output is still processed during the wait.
 The wait has no timeout: cancelling the caller is the only way out, and a daemon that does not exit is handled by the kill policy under [Shutdown And Clean](#shutdown-and-clean).
 
-The Rust entry point accepts exactly one argument: that socket name. It connects
-back to the abstract Unix socket, splits the stream, starts a writer task for
-outbound frames, initializes the nonfatal reporter, and builds process-wide
-bookkeeping:
+The Rust entry point accepts exactly one argument: that socket name.
+It connects back to the abstract Unix socket, splits the stream, starts a writer task for outbound frames, initializes the nonfatal reporter, takes the [single-instance guard](#single-instance-guard), and builds process-wide bookkeeping:
 
 - one NAT66 ICMP dispatcher shared by NAT66 sessions and bound to the
   app-owned NFQUEUE number `30000`;
@@ -50,9 +48,42 @@ notifications are gone. The downstream IPv4 wait, the RA loop, and routing's
 phone-address following already re-query on any event, and the neighbour
 monitor sends a replacing snapshot (see below).
 
-The daemon does not listen for arbitrary clients.
+The daemon does not accept clients; its only listener is the single-instance guard below, which never accepts.
 The app-side controller owns the listening socket and accepts only a peer whose Unix socket credentials have `uid=0`; non-root peers are closed and the controller keeps waiting, without a timeout.
 The daemon connects to that single controller.
+
+### Single-Instance Guard
+
+Kotlin's wait covers only daemons that the same app process launched.
+It cannot see a daemon left running by an app process that died, which keeps tearing down after its controller vanished, nor a daemon started by another app process, such as the app in another Android user.
+[`control/instance.rs`](../../mobile/src/main/rust/vpnhotspotd/src/control/instance.rs) covers those cases.
+
+Every daemon holds a listening abstract Unix stream socket named `be.mygod.vpnhotspot.daemon` from startup until its process exits, and never accepts on it.
+Daemons run as root in the root network namespace, which owns the abstract socket namespace they share.
+The socket is never closed explicitly, so the kernel releases the name only when the process exits, after the NFQUEUE binding and every other descriptor are gone.
+It is process state only: there is nothing for Clean to remove, and process death releases it.
+
+A daemon that finds the name bound connects to it as a waiter after it connected to its controller, and before it builds process-wide state or reads a command.
+Commands that Kotlin sends meanwhile stay queued on the control socket, and Kotlin's controller lock is not held during the wait.
+The connection succeeds at once although the holder never accepts it: Linux queues it on the listener and copies the listener's credentials for `SO_PEERCRED` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#1393), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#1774)).
+When the holder exits, the kernel removes the name and then resets every queued connection ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#520), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#665)).
+The waiter's read then fails with `ECONNRESET`, and it binds the name itself; if another daemon bound it first, it waits for that one.
+While waiting, the daemon sends a structured nonfatal report (`control.instance.wait`) with the holder's pid and uid from `SO_PEERCRED`.
+The wait has no timeout.
+A holder that never exits keeps the new daemon waiting until Kotlin stops it, and Kotlin's kill policy then ends the waiting daemon, which has no state to leave behind.
+
+If the guard cannot be taken, the daemon sends a structured nonfatal report (`control.instance`) and runs without it, because refusing to start would let any process holding the name disable the app.
+The guard fails when:
+
+- the holder is not uid 0, since any app can bind an abstract name and would otherwise block the daemon forever;
+- the holder accepts the connection, which shows up as a clean EOF or data instead of `ECONNRESET`;
+- the name is bound by a socket that refuses connections twice in a row, which is not a listener; a single refusal is the holder exiting between the waiter's bind and connect;
+- the listener's backlog is full, so the non-blocking connect fails with `EAGAIN` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#1302), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#1696));
+- a socket call fails.
+
+The listener asks for the kernel's maximum backlog with `-1`, which Linux `__sys_listen` clamps to `net.core.somaxconn` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/socket.c#1433), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/socket.c#1968)), as Rust's `UnixListener::bind` does on Linux.
+The backlog bounds how many daemons can wait at once: each waiter keeps one slot until the holder exits.
+Kotlin runs one daemon at a time per app process, so only daemons of other app processes can be waiting.
 
 ## Calls
 

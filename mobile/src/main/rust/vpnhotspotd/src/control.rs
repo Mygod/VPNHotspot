@@ -22,6 +22,7 @@ use vpnhotspotd::shared::protocol::{
 };
 
 mod calls;
+mod instance;
 mod session_control;
 mod wire;
 
@@ -35,6 +36,11 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
     let (mut controller_read, controller_write) = controller.into_split();
     let (sender, writer) = spawn_writer(controller_write);
     report::init(sender.clone())?;
+    // Commands wait in the control socket meanwhile. Without the guard the daemon still runs, as it did before the
+    // guard existed, because refusing to start would let any process holding the name disable the app.
+    if let Err(e) = instance::acquire().await {
+        report::io("control.instance", e);
+    }
     let state = Arc::new(State {
         ipsec: Mutex::new(UpstreamTracker::default()),
         nat66: nat66::ProcessResources::new(DAEMON_REPLY_MARK),
