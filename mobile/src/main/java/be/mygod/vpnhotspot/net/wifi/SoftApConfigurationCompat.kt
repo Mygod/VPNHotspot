@@ -460,10 +460,27 @@ data class SoftApConfigurationCompat(
             if (channel == 0) setBand(this, band) else setChannel(this, channel, band)
             this
         } else setChannels(channels)
+        @RequiresApi(30)
+        private fun SoftApConfiguration.Builder.setPassphraseCompat(passphrase: String?, securityType: Int) =
+            setPassphrase(when (securityType) {
+                SoftApConfiguration.SECURITY_TYPE_OPEN,
+                SoftApConfiguration.SECURITY_TYPE_WPA3_OWE_TRANSITION,
+                SoftApConfiguration.SECURITY_TYPE_WPA3_OWE -> null
+                else -> passphrase
+            }, securityType)
         @get:RequiresApi(30)
         private val staticBuilder by lazy @TargetApi(30) { SoftApConfiguration.Builder() }
         @RequiresApi(30)
         fun testPlatformValidity(channels: SparseIntArray) = staticBuilder.setChannelsCompat(channels)
+        /**
+         * Passphrase rules vary by platform build, e.g. ASCII only on API 30:
+         * https://android.googlesource.com/platform/frameworks/base/+/android-11.0.0_r1/wifi/java/android/net/wifi/SoftApConfiguration.java#714
+         * or 8-63 UTF-8 bytes for PSK modes in Wi-Fi module builds running on API 31-32:
+         * https://android.googlesource.com/platform/packages/modules/Wifi/+/android-14.0.0_r1/framework/java/android/net/wifi/SoftApConfiguration.java#1539
+         */
+        @RequiresApi(30)
+        fun testPlatformValidity(passphrase: String?, securityType: Int) =
+            staticBuilder.setPassphraseCompat(passphrase, securityType)
         @RequiresApi(30)
         fun testPlatformValidity(bssid: MacAddress) = staticBuilder.setBssid(bssid)
         @RequiresApi(33)
@@ -542,12 +559,7 @@ data class SoftApConfigurationCompat(
             SoftApConfiguration.Builder()
         } else newBuilder.newInstance(sac) as SoftApConfiguration.Builder
         if (Build.VERSION.SDK_INT >= 33) builder.setWifiSsid(ssid?.toPlatform()) else setSsid(builder, ssid?.toString())
-        builder.setPassphrase(when (securityType) {
-            SoftApConfiguration.SECURITY_TYPE_OPEN,
-            SoftApConfiguration.SECURITY_TYPE_WPA3_OWE_TRANSITION,
-            SoftApConfiguration.SECURITY_TYPE_WPA3_OWE -> null
-            else -> passphrase
-        }, securityType)
+        builder.setPassphraseCompat(passphrase, securityType)
         builder.setChannelsCompat(channels)
         builder.setBssid(if (Build.VERSION.SDK_INT < 31 || macRandomizationSetting == RANDOMIZATION_NONE) {
             bssid

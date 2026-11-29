@@ -234,6 +234,11 @@ class ApConfigurationState(
     private fun generateConfigError(context: Context, requirePassword: Boolean, checkChannels: Boolean): String? {
         ssidError(ssid, hexSsid, context)?.let { return it }
         if (requirePassword) passwordError(password, context)?.let { return it }
+        if (requirePassword && !p2pMode && Build.VERSION.SDK_INT >= 30) try {
+            SoftApConfigurationCompat.testPlatformValidity(password, selectedSecurityType)
+        } catch (e: Exception) {
+            return e.readableMessage
+        }
         validateOptionalLong(timeout) {
             if (!p2pMode && Build.VERSION.SDK_INT >= 30) {
                 SoftApConfigurationCompat.testPlatformTimeoutValidity(it)
