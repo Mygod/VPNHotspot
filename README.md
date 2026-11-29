@@ -204,6 +204,18 @@ Other:
 * (since API 31) Relevant netd APEX classes used here, including `android.net.INetd*`,
   may be jarjar-relocated under the optional prefixes
   `android.net.connectivity` or `com.android.connectivity`.
+* The repeater assumes `WIFI_P2P_CONNECTION_CHANGED_ACTION` reports a removed group (`groupFormed` false) once `WifiP2pManager.removeGroup` has completed.
+  Only after `removeGroup` reports success does the repeater wait for that broadcast before a restart may create or adopt a group: it skips the wait on `BUSY`, which it takes to mean the group is already going away, and losing the `WifiP2pManager.Channel` abandons the wait.
+  Wi-Fi P2P becoming unavailable does not end that wait, as AOSP still removes the group, with that broadcast, first.
+  On API 30..32 AOSP sends that broadcast only to `NETWORK_SETTINGS` holders while Location is off, so there the wait also polls `requestConnectionInfo` once a second, whatever Location does, until no group is formed.
+* (prior to API 30) The repeater assumes a persistent group `wpa_supplicant` starts is announced through `WIFI_P2P_THIS_DEVICE_CHANGED_ACTION` once formed, as AOSP sends it on entering [`GroupCreatedState`](https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2561), while `WIFI_P2P_CONNECTION_CHANGED_ACTION` follows only once a client joins.
+  It therefore re-checks whether its group is ready on both broadcasts.
+* Each local-only hotspot request uses a `WifiManager` of its own, from a new `createAttributionContext` (API 30+)
+  or `createConfigurationContext` (API 29) context. This assumes, as AOSP does (see
+  `WifiApManager.newLocalOnlyHotspotManager`), that `getSystemService` caches managers per `ContextImpl` and that
+  `WifiManager` keeps its local-only hotspot callback proxy per instance: `LocalOnlyHotspotReservation.close()` and
+  its finalizer stop whichever request that proxy holds, so a reservation arriving after its request was cleaned up
+  would otherwise stop a successor's request.
 * (since API 30) When runtime `TetheringEventCallback.onLocalOnlyInterfacesChanged` is present, AOSP dispatches
   startup tether-state callbacks from one `executor.execute { ... }` block in `onCallbackStarted`,
   and later tether-state updates from one `executor.execute { ... }` block in

@@ -48,7 +48,7 @@ class LocalOnlyHotspotTileService : NetlinkNeighbourMonitoringTileService() {
             icon = tile
             subtitle = null
             val iface = binder.iface.value
-            if (iface.isNullOrEmpty()) {
+            if (iface == null) {
                 state = Tile.STATE_INACTIVE
                 label = getText(R.string.tethering_temp_hotspot)
             } else {
