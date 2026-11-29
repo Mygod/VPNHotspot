@@ -123,12 +123,14 @@ class App : Application() {
                 } else {
                     if (priority >= Log.WARN || priority == Log.DEBUG) Log.println(priority, tag, message)
                     if (priority >= Log.INFO && t !is NoShellException) {
-                        val crashlyticsKeys = (t as? CrashlyticsKeyProvider)?.crashlyticsKeys
-                            ?: (t.getRootCause() as? ServiceSpecificException)?.let {
-                                CustomKeysAndValues.Builder()
-                                    .putInt("android.serviceSpecific.errorCode", it.errorCode)
-                                    .build()
-                            }
+                        // a root command's failure arrives as the cause of librootkotlinx's RemoteException
+                        val crashlyticsKeys = generateSequence(t) { it.cause }.firstNotNullOfOrNull {
+                            (it as? CrashlyticsKeyProvider)?.crashlyticsKeys
+                        } ?: (t.getRootCause() as? ServiceSpecificException)?.let {
+                            CustomKeysAndValues.Builder()
+                                .putInt("android.serviceSpecific.errorCode", it.errorCode)
+                                .build()
+                        }
                         val reported = if (t.stackTrace.isEmpty()) {
                             RuntimeException("Stackless exception reported through Timber", t)
                         } else t
