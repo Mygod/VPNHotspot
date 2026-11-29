@@ -281,6 +281,7 @@ accepted the socket but cannot route that destination, for example a fallback
 network without a usable IPv6 route. NAT66 logs the failure with MAC, client,
 destination, selected network, and role, then drops the datagram without creating
 an association. Other UDP setup/connect failures remain structured nonfatals.
+`EADDRNOTAVAIL` from the connect is also logged and dropped like `EHOSTUNREACH` and `ENETUNREACH`, because it means the kernel's source address selection found no IPv6 source address for that destination ([`ip6_dst_lookup_tail`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/ip6_output.c#1121), [`ipv6_dev_get_saddr`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/addrconf.c#1856)), for example on a fallback network without an IPv6 address.
 
 Each association has one task that owns upstream receives and downstream
 responses. The listener owns downstream receives and association creation. The
