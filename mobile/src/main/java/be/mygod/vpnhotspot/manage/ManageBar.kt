@@ -28,7 +28,10 @@ object ManageBar {
             eSuppressed?.let { e.addSuppressed(eSuppressed) }
             when (e) {
                 is ActivityNotFoundException, is SecurityException -> {
-                    Timber.d(e)
+                    when (eSuppressed) {
+                        null, is ActivityNotFoundException, is SecurityException -> Timber.d(e)
+                        else -> Timber.w(e)
+                    }
                     SmartSnackbar.make(R.string.tethering_manage_unavailable).show()
                 }
                 else -> Timber.w(e)
