@@ -29,9 +29,13 @@ pub(crate) struct RequestConnection {
 impl RequestConnection {
     pub(crate) fn new() -> io::Result<Self> {
         let (connection, inner, _) = rtnetlink::new_connection()?;
+        // The task's own handle keeps the request channel open, so only a socket closure ends the
+        // connection; an owner drop is handled by abort() in Drop.
+        let handle = inner.clone();
         Ok(Self {
             inner,
             task: tokio::spawn(async move {
+                let _handle = handle;
                 connection.await;
                 crate::report::message(
                     "netlink.request_connection",
