@@ -400,6 +400,7 @@ class ApConfigurationState(
             SoftApConfigurationCompat.testPlatformValidity(value, selectedSecurityType)
             null
         } catch (e: Exception) {
+            if (e !is IllegalArgumentException && e !is UnsupportedOperationException) Timber.w(e)
             e.readableMessage
         } else null
     }
