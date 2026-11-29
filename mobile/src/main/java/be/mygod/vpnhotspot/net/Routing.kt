@@ -11,6 +11,7 @@ import androidx.collection.ScatterMap
 import androidx.collection.ScatterSet
 import androidx.collection.toScatterSet
 import be.mygod.vpnhotspot.App.Companion.app
+import be.mygod.vpnhotspot.R
 import be.mygod.vpnhotspot.net.monitor.TrafficRecorder
 import be.mygod.vpnhotspot.net.monitor.Upstream
 import be.mygod.vpnhotspot.net.monitor.Upstreams
@@ -19,6 +20,7 @@ import be.mygod.vpnhotspot.root.IpSecForwardPolicyCommand
 import be.mygod.vpnhotspot.root.RootManager
 import be.mygod.vpnhotspot.root.daemon.ClientConfig
 import be.mygod.vpnhotspot.root.daemon.DaemonController
+import be.mygod.vpnhotspot.root.daemon.DaemonException
 import be.mygod.vpnhotspot.root.daemon.Ipv6NatConfig
 import be.mygod.vpnhotspot.root.daemon.Ipv6Prefix
 import be.mygod.vpnhotspot.root.daemon.MasqueradeMode
@@ -26,6 +28,7 @@ import be.mygod.vpnhotspot.root.daemon.SessionConfig
 import be.mygod.vpnhotspot.root.daemon.ipsec_forward_policy
 import be.mygod.vpnhotspot.util.allInterfaceNames
 import be.mygod.vpnhotspot.util.allRoutes
+import be.mygod.vpnhotspot.util.readableMessage
 import be.mygod.vpnhotspot.widget.SmartSnackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -111,7 +114,14 @@ class Routing(private val caller: Any, private val downstream: String) {
         if (!started.compareAndSet(false, true)) return false
         CoroutineScope(job + CoroutineExceptionHandler { _, e ->
             Timber.w(e)
-            SmartSnackbar.make(e).show()
+            // The daemon refuses a downstream with several IPv4 addresses since it cannot tell which one serves
+            // clients. Name the addresses so the user can find the extra one.
+            val addresses = (e as? DaemonException)?.report?.takeIf {
+                it.context == "downstream.ipv4" && it.message == "multiple downstream IPv4 addresses"
+            }?.details?.firstOrNull { it.key == "addresses" }?.value_
+            SmartSnackbar.make(if (addresses == null) e.readableMessage else {
+                app.getString(R.string.routing_multiple_ipv4_addresses, downstream, addresses)
+            }).show()
         }).launch {
             var session: DaemonController.SessionCall? = null
             try {
