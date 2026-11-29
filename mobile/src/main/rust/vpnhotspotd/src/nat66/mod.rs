@@ -27,7 +27,9 @@ mod tcp;
 mod tproxy;
 mod udp;
 
-use crate::client_listener::{report_start_error, ClientListenerRuntime, ClientRuntime};
+use crate::client_listener::{
+    needs_start, report_start_error, ClientListenerRuntime, ClientRuntime,
+};
 pub(crate) use icmp::Dispatcher as IcmpDispatcher;
 use udp::ReplySocketPool;
 
@@ -187,14 +189,9 @@ impl Runtime {
             }
         });
         for mac in next_macs {
-            let needs_tcp = self
-                .clients
-                .get(&mac)
-                .is_none_or(|client| client.tcp.is_none());
-            let needs_udp = self
-                .clients
-                .get(&mac)
-                .is_none_or(|client| client.udp.is_none());
+            let client = self.clients.get(&mac);
+            let needs_tcp = needs_start(client.and_then(|client| client.tcp.as_ref()));
+            let needs_udp = needs_start(client.and_then(|client| client.udp.as_ref()));
             let tcp = if needs_tcp {
                 self.start_tcp(config, mac)
             } else {

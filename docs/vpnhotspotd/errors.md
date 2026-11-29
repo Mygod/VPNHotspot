@@ -145,6 +145,7 @@ A terminal `nat66.tcp_accept` report also carries the listener-state diagnostics
 The `dns.tcp_accept` report also carries the `SO_ACCEPTCONN` read as `so_acceptconn`.
 After a terminal error the session releases the listener and withdraws its routing: the DNS redirect and direct-port guard, or the NAT66 TPROXY rule.
 The next replacement then starts a new listener, and the other protocol's listener for that MAC is unaffected.
+A replacement handled before that release treats the dead listener as absent and starts the new listener at once, and the release then has nothing left to do.
 The exception is the session's last committed NAT66 listener.
 Releasing it disables NAT66 for the session, and NAT66 stays off until the session restarts; client or config updates do not bring it back.
 NAT66 is disabled the same way in three other cases:

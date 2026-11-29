@@ -192,6 +192,8 @@ Owner-side cancellation always removes the runtime in the same step, so only a l
 
 - if the client was removed in the meantime, there is nothing left to release;
 - if a newer listener exists for the same MAC, its token is fresh and it is kept;
+- if a replacement is handled first, `replace_clients` treats the cancelled runtime as absent and starts a successor at once, and routing commits the successor's port instead of the dead one.
+  The release then finds nothing left to drop, so it neither withdraws the successor's routing nor disables NAT66;
 - if the session stops first, the runtime and any pending wakeup are dropped together.
 
 Until the next replacement, that client's IPv6 TCP is not proxied.

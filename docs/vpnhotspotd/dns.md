@@ -136,6 +136,7 @@ It drops every DNS listener runtime whose token is cancelled and reconciles rout
 That deletes the MAC/protocol redirect and its direct-port guard; see [routing](routing.md#closed-daemon-listener-withdrawal).
 The same ordering and race rules as the [NAT66 release](nat66.md#tcp) apply.
 A client removed in the meantime leaves nothing to release, and a newer listener for the same MAC has a fresh token.
+A replacement handled before the release treats the cancelled runtime as absent and starts the successor at once, so the release then finds nothing to drop.
 
 DNS over that protocol for that client then stops.
 Its new queries to the gateway hit the gateway DNS denial rules and are rejected, not redirected to a released port, and the interface-wide direct-port `REJECT` no longer catches an unrelated socket that later gets that port.

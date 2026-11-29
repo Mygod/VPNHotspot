@@ -40,7 +40,9 @@ impl ClientRuntime {
     /// the way the owner's `retain_ports` drops a capability that routing did not commit, so its
     /// next `replace_clients` starts a new listener. Owner-side cancellation always removes the
     /// runtime in the same step, so a cancelled token still held here came from its own loop, and
-    /// a newer listener for the same MAC is never released. Returns whether any was released.
+    /// a newer listener for the same MAC is never released. A replacement handled before this
+    /// release has already put a successor in the slot (see [`needs_start`]), so the release then
+    /// finds nothing to drop for that slot. Returns whether any was released.
     pub(crate) fn release_closed(&mut self) -> bool {
         let mut released = false;
         for runtime in [&mut self.tcp, &mut self.udp] {
@@ -54,6 +56,15 @@ impl ClientRuntime {
         }
         released
     }
+}
+
+/// Whether the owner's `replace_clients` must start a listener for this slot: there is none, or
+/// its loop has cancelled its own stop token after a terminal error and only waits for the release
+/// wakeup. Treating that dead runtime as absent lets a replacement handled first start the
+/// successor at once instead of committing the dead port to routing; assigning the successor drops
+/// the dead runtime, whose loop has already ended.
+pub(crate) fn needs_start(runtime: Option<&ClientListenerRuntime>) -> bool {
+    runtime.is_none_or(|runtime| runtime.stop.is_cancelled())
 }
 
 pub(crate) fn report_start_error(
