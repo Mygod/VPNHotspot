@@ -70,20 +70,6 @@ This could caused by the Wi-Fi channel you selected is no longer available, due 
 For maximum stability, you need to set channel = 0 so that your device will pick a channel automatically.
 You can also use WPS to connect your 2.4GHz-only device to force the repeater to switch from 5GHz to 2.4GHz for this time.
 
-### IPv6 NAT showed an error and clients now get IPv6 outside the VPN?
-
-The `NAT (Userspace)` IPv6 mode (`IPv6 NAT`) is best effort.
-A tethering session continues with IPv6 NAT disabled, as in `System` IPv6 mode, in any of these cases:
-
-* its firewall setup fails when the session starts;
-* no proxy listener can be set up for the connected clients, at session start or after a client update;
-* all of its proxy listeners fail later.
-
-The app shows the error each time.
-If your upstream has native IPv6, Android's own IPv6 tethering can then give clients addresses that bypass the VPN.
-Restart that tethering session to retry IPv6 NAT, or use `Block` IPv6 mode if IPv6 must never bypass the VPN.
-A session that just has no clients left is not affected: IPv6 NAT resumes when a client joins.
-
 ## Private APIs used / Assumptions for Android customizations
 
 _a.k.a. things that can go wrong if this app doesn't work._
