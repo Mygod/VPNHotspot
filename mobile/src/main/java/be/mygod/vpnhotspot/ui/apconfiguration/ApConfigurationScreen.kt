@@ -46,6 +46,7 @@ import be.mygod.vpnhotspot.ui.preferenceGroup
 import be.mygod.vpnhotspot.ui.showLongSnackbar
 import be.mygod.vpnhotspot.util.Services
 import be.mygod.vpnhotspot.util.readableMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -72,6 +73,8 @@ fun ApConfigurationScreen(
     if (state.p2pMode && !inspectionMode) LaunchedEffect(Unit) {
         state.supplicantCapability = try {
             RootManager.use { it.execute(RepeaterCommands.QuerySupplicantCapability()) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.d(e)
             null
