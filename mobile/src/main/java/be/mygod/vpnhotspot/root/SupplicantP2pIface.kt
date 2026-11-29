@@ -10,6 +10,7 @@ import be.mygod.vpnhotspot.util.matches
 import dalvik.system.PathClassLoader
 import java.io.File
 import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
@@ -89,6 +90,22 @@ object SupplicantP2pIface {
     private val setMacRandomization by lazy {
         iSupplicantP2pIface.getDeclaredMethod("setMacRandomization", Boolean::class.javaPrimitiveType)
     }
+    /**
+     * The generated no-argument `getService()` looks up the `default` instance without retrying, and the native
+     * lookup throws [NoSuchElementException] when hwservicemanager has no registered supplicant HIDL service, e.g.
+     * once the framework has terminated `wpa_supplicant` after tearing down its last client-mode interface.
+     * The framework's own P2P HIDL HAL treats that exception as the supplicant being unavailable.
+     *
+     * https://android.googlesource.com/platform/system/tools/hidl/+/android-10.0.0_r1/generateJava.cpp#97
+     * https://android.googlesource.com/platform/system/tools/hidl/+/android-10.0.0_r1/generateJava.cpp#122
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/os/HwBinder.java#83
+     * https://android.googlesource.com/platform/system/libhidl/+/android-10.0.0_r1/transport/ServiceManagement.cpp#803
+     * https://android.googlesource.com/platform/system/hwservicemanager/+/android-10.0.0_r1/ServiceManager.cpp#269
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/jni/android_os_HwBinder.cpp#328
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/jni/android_os_HwParcel.cpp#93
+     * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/WifiNative.java#391
+     * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/SupplicantP2pIfaceHal.java#438
+     */
     private val getService by lazy { iSupplicant.getDeclaredMethod("getService") }
     private val name by lazy { classIfaceInfo.getDeclaredField("name") }
     private val type by lazy { classIfaceInfo.getDeclaredField("type") }
@@ -114,7 +131,13 @@ object SupplicantP2pIface {
      */
     fun addGroup(ssid: ByteArray, passphrase: String, frequency: Int, randomizeMac: Boolean):
             RepeaterCommands.MacRandomizationResult {
-        val supplicant = getService(null)
+        val supplicant = try {
+            getService(null)
+        } catch (e: InvocationTargetException) {
+            if (e.targetException !is NoSuchElementException) throw e
+            throw P2pInterfaceUnavailableException("P2P supplicant HIDL service unavailable")
+                .initCause(e.targetException)
+        }
         var ifaces: ArrayList<*>? = null
         listInterfaces(supplicant, Proxy.newProxyInstance(classLoader, arrayOf(listInterfacesCallback),
             object : InvocationHandler {
