@@ -310,8 +310,14 @@ Rollback:
 Clean:
 
 - flush IPv6 routes from table 900, which removes every session's local route whatever its metric, including routes left behind by process death.
-  Until Clean, a route left by a dead daemon is harmless: it only provides local delivery for policy rules that select table 900.
-  A later session that gets the same ifindex replaces it in place, and one with a different ifindex adds its own copy.
+  Process death leaves the route together with the session's policy rule, its mangle TPROXY and NFQUEUE rules, and its filter rules, so until Clean or a reapply the downstream's NAT66 traffic is black-holed rather than forwarded.
+  The leftover TPROXY rules still match the session's IPv6 TCP and UDP, find no transparent listener on `::1`, and drop the packets, because TPROXY sets its mark and assigns a socket only when it finds one.
+  The leftover NFQUEUE rule has no `--queue-bypass`, so ICMPv6 Echo Requests queued to queue `30000` are dropped with no daemon reading it.
+  In protocol-rule mode the leftover `ipproto` policy rule and this route still send the downstream's other TCP and UDP to local delivery, where the leftover filter rules apply.
+  In fwmark fallback mode no packet carries the mark any more, because only a successful TPROXY sets it.
+  A later session that gets the same ifindex replaces the route in place, and one with a different ifindex adds its own copy.
+  Source:
+  https://android.googlesource.com/kernel/common/+/706f5cbcffa635b6b44e8b36102240b184df6fac/net/netfilter/xt_TPROXY.c#163
 - reconstruct `<nat66-prefix>` and `<nat66-gateway>` for every current
   interface from the Clean prefix seed, then delete the gateway address and
   table 97 route for each interface.
@@ -491,7 +497,8 @@ Four triggers disable NAT66 while the app's IPv6 mode is NAT:
 - the session's last listener is released after terminal listener errors while clients remain.
 
 A replacement that commits nothing because the last client left does not disable NAT66.
-After any of the four triggers the rules are gone, and NAT mode sets no `ipv6_block` rules in their place.
+After any of the four triggers the reconcile deletes these rules, and NAT mode sets no `ipv6_block` rules in their place.
+A deletion that fails can leave its rule in place, in some cases until Clean; see the deletion-failure handling in [Closed Daemon Listener Withdrawal](#closed-daemon-listener-withdrawal).
 Android's own IPv6 tethering can then forward native IPv6 that bypasses the VPN until the session restarts.
 See [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
 
@@ -795,7 +802,9 @@ For a DNS listener, the reconcile deletes that MAC/protocol's [redirect and dire
 - `iptables -t filter -D vpnhotspot_dns_input -i <downstream> -p <tcp|udp> -d <downstream-ipv4> --dport <released-port> -m conntrack --ctorigdst <downstream-ipv4> --ctorigdstport 53 -j RETURN`
 - `iptables -t filter -D vpnhotspot_dns_input -p <tcp|udp> --dport <released-port> -j REJECT --reject-with <tcp-reset|icmp-port-unreachable>`
 
-That client's DNS over that protocol then reaches the [gateway DNS denial](#ipv4-gateway-dns-denial) rules and is rejected.
+That client's new DNS flows over that protocol then reach the [gateway DNS denial](#ipv4-gateway-dns-denial) rules and are rejected.
+A UDP flow that conntrack already translated to the released port keeps that translation until its conntrack entry expires, because deleting the DNAT rule does not remove existing entries.
+Its packets miss the gateway denial, which matches destination port 53 after DNAT, and reach whatever socket then holds the released port, if any.
 The interface-wide direct-port `REJECT` no longer applies to an unrelated socket that the kernel later gives the released port.
 Other DNS state is per session and unchanged.
 

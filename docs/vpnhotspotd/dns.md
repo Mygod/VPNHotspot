@@ -138,7 +138,9 @@ The same ordering and race rules as the [NAT66 release](nat66.md#tcp) apply.
 A client removed in the meantime leaves nothing to release, and a newer listener for the same MAC has a fresh token.
 
 DNS over that protocol for that client then stops.
-Its queries to the gateway hit the gateway DNS denial rules and are rejected, not redirected to a released port, and the interface-wide direct-port `REJECT` no longer catches an unrelated socket that later gets that port.
+Its new queries to the gateway hit the gateway DNS denial rules and are rejected, not redirected to a released port, and the interface-wide direct-port `REJECT` no longer catches an unrelated socket that later gets that port.
+This covers new flows only.
+A UDP flow that conntrack already translated to the released port keeps that translation until its conntrack entry expires, because deleting the DNAT rule does not remove existing entries, so its packets still go to the released port; see [routing](routing.md#closed-daemon-listener-withdrawal).
 The other protocol's DNS listener is unaffected.
 The next replacement (any client or config update from the app) starts a new listener for that MAC/protocol through the same path that retries a failed listener start.
 DNS counters are kept per MAC, so they end their [counter generation](traffic.md#counter-generations) only when the MAC has no DNS listener left at a read.
