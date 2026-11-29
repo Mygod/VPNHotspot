@@ -550,6 +550,9 @@ generated IPv6 packet stays within the IPv6 minimum MTU. Expected kernel socket
 errors from remote ICMP delivery are consumed after error-queue processing when
 no daemon-owned quote can be mapped. Unmapped remote ICMP errors are not guessed
 into downstream errors.
+A quoted UDP header with a zero checksum is left unmapped too, because IPv6 UDP requires a checksum ([RFC 8200 section 8.1](https://www.rfc-editor.org/rfc/rfc8200#section-8.1)) and reverse translation can only adjust an existing one incrementally.
+The daemon never sets `UDP_NO_CHECK6_TX` on its upstream UDP sockets, so their datagrams always carry a checksum, and Linux writes a computed zero as `0xffff` ([`udp_v6_send_skb`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/udp.c#1297)).
+A zero in the quote was therefore written after the datagram left the daemon's socket, and the error is dropped like other malformed quotes, without a structured nonfatal.
 
 ICMPv6 counters count one sent unit per daemon-owned upstream Echo Request and
 one received unit per upstream Echo Reply or upstream ICMPv6 error translated
