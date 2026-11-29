@@ -106,7 +106,7 @@ class StaticIpSetter : BootReceiver.Startable {
                             next
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (e: IllegalArgumentException) {
+                        } catch (e: InvocationTargetException) {
                             SmartSnackbar.make(e).show()
                             null
                         } catch (e: DaemonException) {
