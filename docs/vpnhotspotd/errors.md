@@ -44,6 +44,8 @@ Use terminal errors when the requested operation cannot be completed:
 - static-address replacement failure;
 - Clean failure that prevents the command from completing.
 
+Kotlin [`Routing`](../../mobile/src/main/java/be/mygod/vpnhotspot/net/Routing.kt) reports the multiple-downstream-IPv4 refusal like other terminal errors, but shows the user a localized message built from its `addresses` detail, matched by context `downstream.ipv4` and message `multiple downstream IPv4 addresses`.
+
 When adding context to an `io::Error`, use the report extension helpers so the
 first useful daemon context is preserved and not overwritten by generic wrapper
 layers.

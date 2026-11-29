@@ -207,6 +207,8 @@
     <string name="softap_disconnect_reason_mesh_channel_switch_regulatory_required">mesh channel switch due to regulatory requirements</string>
     <string name="softap_disconnect_reason_mesh_channel_switch_unspecified">mesh channel switch for unspecified reason</string>
 
+    <string name="routing_multiple_ipv4_addresses">%1$s has multiple IPv4 addresses (%2$s), so routing cannot start.</string>
+
     <string name="tethering_static_ip">Static IP</string>
     <string name="tethering_static_ip_help">Enter one IPv4 or IPv6 address per line. Add /prefix when needed, for example 10.0.0.1/24 or fd00::1/64. Without /prefix, the address is added as a single host.</string>
 

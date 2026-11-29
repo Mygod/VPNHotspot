@@ -98,6 +98,7 @@ constructs the session in this order:
 
 1. Open a temporary link/IPv4 event connection and the request connection that
    will ultimately belong to routing, then wait for a downstream IPv4 address.
+   If the downstream holds more than one IPv4 address, the start fails at once with the terminal `downstream.ipv4` error listing them in its `addresses` detail, rather than guessing which address serves clients or waiting for one to go away.
 2. Start the DNS runtime bound to that downstream IPv4 address. TCP and UDP
    listener setup is staged per MAC and protocol as independent best-effort
    capabilities.
