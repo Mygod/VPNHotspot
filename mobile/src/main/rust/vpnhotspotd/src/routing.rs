@@ -294,16 +294,24 @@ impl Runtime {
                             self.applied.push(mutation);
                         }
                     }
-                    // The downstream went away mid-reconcile, so nothing was installed. Left out of
-                    // `applied`, the mutation is retried by a later reconcile.
+                    // The downstream went away mid-reconcile, or went down as it does just before
+                    // going away, so nothing was installed. Only a route fails on a down device
+                    // ("Nexthop device is not up"); adding an address does not check it. Left out
+                    // of `applied`, the mutation is retried by a later reconcile.
                     Err(e)
                         if matches!(
-                            mutation,
-                            RoutingMutation::Ip(IpCommand::Address(_) | IpCommand::Route(_))
-                        ) && error_errno(&e) == Some(libc::ENODEV) =>
+                            (&mutation, error_errno(&e)),
+                            (
+                                RoutingMutation::Ip(IpCommand::Address(_) | IpCommand::Route(_)),
+                                Some(libc::ENODEV)
+                            ) | (
+                                RoutingMutation::Ip(IpCommand::Route(_)),
+                                Some(libc::ENETDOWN)
+                            )
+                        ) =>
                     {
                         report::stdout!(
-                            "routing apply skipped on missing interface: {mutation:?}: {e}"
+                            "routing apply skipped on missing or down interface: {mutation:?}: {e}"
                         )
                     }
                     Err(e) => report::io("routing.apply", e),
