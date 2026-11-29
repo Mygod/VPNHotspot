@@ -828,13 +828,16 @@ For a NAT66 listener, the reconcile deletes:
   policy rule;
 - when no TCP or UDP listener remains in the session: every NAT66 section here
   whose condition is a committed TCP or UDP capability, plus the ICMP Echo
-  NFQUEUE rule. That includes the
-  [client NAT66 allow rules](#client-nat66-allow-rules) and this session's
-  `local ::/0 dev lo table 900 metric <downstream-ifindex>` route. Other NAT66
-  downstreams keep their own copies of that route. If clients remain, the
-  session then disables NAT66 as a replacement that commits no NAT66 listener
-  does. It reconciles again without `ipv6_nat`, which by then removes nothing
-  more, and stops the NAT66 runtime. Stopping it sends the zero-lifetime RA
+  NFQUEUE rule. That includes the gateway input group of the
+  [NAT66 filter rules](#nat66-filter-rules), the
+  [phone address returns](#nat66-phone-address-returns), which require the
+  session firewall, the [client NAT66 allow rules](#client-nat66-allow-rules),
+  and this session's `local ::/0 dev lo table 900 metric <downstream-ifindex>`
+  route. Other NAT66 downstreams keep their own copies of that route. If clients
+  remain, the session then disables NAT66 as a replacement that commits no NAT66
+  listener does. It reconciles again without `ipv6_nat`, which by then removes
+  no rule but stops following the phone's IPv6 addresses, and it stops the NAT66
+  runtime. Stopping it sends the zero-lifetime RA
   withdrawal described in [NAT66](nat66.md#router-advertisements). In NAT mode
   the downstream then has no NAT66 forwarding rejects and no daemon RA
   suppression, so it behaves as in System mode. See
@@ -849,10 +852,11 @@ cannot be run. `IptablesRule::delete` treats a nonzero restore exit as success,
 whether the rule was missing or the deletion failed for another reason. Such a
 rule leaves the applied set without a report and is not retried before Clean.
 This predates the listener release path and is a known deferred issue. The next
-replacement re-adds the MAC/protocol rule with a new listener port. The rules are the same deterministic rules as above, so normal
-stop and Clean need no extra handling. If the process dies between the loop
-exit and the reconcile, the stale rule targets a released port until Clean
-flushes the DNS or NAT66 chains.
+replacement re-adds the MAC/protocol rule with a new listener port. The rules
+are the same deterministic rules as above, so normal stop and Clean need no
+extra handling. If the process dies between the loop exit and the reconcile,
+the stale rule targets a released port until Clean flushes the DNS or NAT66
+chains.
 
 ### NAT66 ICMPv6 Control Returns
 
