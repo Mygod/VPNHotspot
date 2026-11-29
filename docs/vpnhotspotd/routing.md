@@ -27,6 +27,7 @@ applies new desired mutations one at a time. Apply failures are structured
 nonfatal reports; successful mutations stay applied and are not rolled back only
 because a later best-effort mutation failed. A failed desired mutation is not
 recorded in `applied`, so a later reconcile can try it again.
+An `ENODEV` from an `Ip` address or route apply means the downstream went away mid-reconcile, so it is logged without a report and left unapplied.
 
 Creating an existing iptables chain normally exits nonzero. That result is only
 treated as success after the read-only list command verifies that the chain is

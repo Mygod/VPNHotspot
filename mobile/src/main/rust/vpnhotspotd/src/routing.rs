@@ -5,6 +5,7 @@ use vpnhotspotd::shared::downstream::DownstreamIpv4;
 use vpnhotspotd::shared::ipv4_forward_counter::changed_ipv4_forward_counter_addresses;
 use vpnhotspotd::shared::model::{SessionConfig, SessionPorts};
 use vpnhotspotd::shared::proto::daemon::CleanRoutingCommand;
+use vpnhotspotd::shared::protocol::error_errno;
 
 mod desired;
 mod firewall_cleanup;
@@ -292,6 +293,18 @@ impl Runtime {
                         if !matches!(mutation, RoutingMutation::EnsureIptablesChain { .. }) {
                             self.applied.push(mutation);
                         }
+                    }
+                    // The downstream went away mid-reconcile, so nothing was installed. Left out of
+                    // `applied`, the mutation is retried by a later reconcile.
+                    Err(e)
+                        if matches!(
+                            mutation,
+                            RoutingMutation::Ip(IpCommand::Address(_) | IpCommand::Route(_))
+                        ) && error_errno(&e) == Some(libc::ENODEV) =>
+                    {
+                        report::stdout!(
+                            "routing apply skipped on missing interface: {mutation:?}: {e}"
+                        )
                     }
                     Err(e) => report::io("routing.apply", e),
                 },
