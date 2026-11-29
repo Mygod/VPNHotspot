@@ -195,6 +195,8 @@ class RepeaterService : Service(), CoroutineScope {
             val service = service ?: return null
             return service.p2pManager.requestDeviceAddress(service.channel ?: return null) ?: try {
                 RootManager.use { it.execute(RepeaterCommands.RequestDeviceAddress()) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.d(e)
                 null
@@ -234,6 +236,8 @@ class RepeaterService : Service(), CoroutineScope {
                     @Suppress("UNCHECKED_CAST")
                     server.execute(RepeaterCommands.RequestPersistentGroupInfo()).value as List<WifiP2pGroup>
                 }.pick()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.w(e)
                 null
