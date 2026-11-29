@@ -95,6 +95,8 @@ in a child task. If resolution succeeds, the response is sent back to the
 datagram source. Host- or network-unreachable reply sends are treated as
 downstream reachability churn and logged with source context. Other send
 failures are reported with source context.
+When the send fails with `EPERM`, the `dns.udp_response` report also carries `nf_conntrack_count` and `nf_conntrack_max` details read from `/proc/sys/net/netfilter/` at report time, or `unavailable: <error>` when a file cannot be read, for example because conntrack is not loaded.
+These temporary, read-only diagnostics are post-failure context for telling a full connection-tracking table from an external netfilter drop before deciding whether to demote this report, not proof: they are sampled after the failure, when the kernel may already have released entries.
 
 The UDP listener intentionally does not serialize all queries through one
 worker. Each query has its own child task tied to the session stop token.

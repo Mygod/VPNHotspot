@@ -480,11 +480,23 @@ fn spawn_udp_loop(
                                                     "dns udp response dropped: source={source}: {e}"
                                                 );
                                             } else {
-                                                report::io_with_details(
-                                                    "dns.udp_response",
-                                                    e,
-                                                    [("source", source.to_string())],
-                                                );
+                                                let mut details = vec![("source", source.to_string())];
+                                                // Temporary diagnostics, sampled after the failure as context
+                                                // (not proof) to tell a full conntrack table from an external
+                                                // firewall drop before deciding whether to demote this report.
+                                                if e.raw_os_error() == Some(libc::EPERM) {
+                                                    for key in ["nf_conntrack_count", "nf_conntrack_max"] {
+                                                        let path = format!("/proc/sys/net/netfilter/{key}");
+                                                        details.push((
+                                                            key,
+                                                            match tokio::fs::read_to_string(path).await {
+                                                                Ok(value) => value.trim().to_owned(),
+                                                                Err(e) => format!("unavailable: {e}"),
+                                                            },
+                                                        ));
+                                                    }
+                                                }
+                                                report::io_with_details("dns.udp_response", e, details);
                                             }
                                         }
                                     }
