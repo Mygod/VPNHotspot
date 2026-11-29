@@ -37,6 +37,9 @@ pub(crate) async fn dump(
     let interfaces = netlink::link_names(handle).await?;
     let mut neighbours = Vec::new();
     for message in handle.dump_neighbours().await? {
+        if is_ignored(&message) {
+            continue;
+        }
         let interface = interface_name_from_map(&interfaces, message.header.ifindex);
         if let Some(neighbour) = neighbour_from_message(call_id, false, message, interface)
             .and_then(|delta| match delta.delta {
@@ -196,6 +199,9 @@ async fn neighbour_from_event(
         RouteNetlinkMessage::DelNeighbour(message) => (true, message),
         _ => return None,
     };
+    if is_ignored(&message) {
+        return None;
+    }
     let interface = match netlink::link_name(handle, message.header.ifindex).await {
         Ok(name) => name,
         Err(e) if netlink::is_missing_link(&e) => format!("if{}", message.header.ifindex),
@@ -221,16 +227,19 @@ fn interface_name_from_map(interfaces: &HashMap<u32, String>, index: u32) -> Str
     }
 }
 
+/// Whether the monitor drops a neighbour entry. Callers check this before resolving the entry's
+/// interface name, since ifindex 0 names no interface and looking it up would fail.
+fn is_ignored(message: &NeighbourMessage) -> bool {
+    has_state(message.header.state, NetlinkNeighbourState::Noarp) || message.header.ifindex == 0
+}
+
+/// Converts a neighbour entry into a delta for the app. Callers drop [`is_ignored`] entries first.
 fn neighbour_from_message(
     call_id: u64,
     deleting: bool,
     message: NeighbourMessage,
     interface: String,
 ) -> Option<daemon::NeighbourDelta> {
-    if has_state(message.header.state, NetlinkNeighbourState::Noarp) || message.header.ifindex == 0
-    {
-        return None;
-    }
     if !deleting && message.header.state == NetlinkNeighbourState::None {
         return None;
     }
