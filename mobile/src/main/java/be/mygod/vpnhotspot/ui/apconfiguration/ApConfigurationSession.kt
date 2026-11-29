@@ -147,11 +147,12 @@ fun applyRepeaterApConfiguration(
     config: SoftApConfigurationCompat,
     useFramework: Boolean,
 ): Boolean {
+    // the setter throws for a security type the repeater cannot persist, so it goes before anything else is written
+    RepeaterService.securityType = config.securityType
     RepeaterService.useFramework = useFramework
     RepeaterService.networkName = config.ssid
     RepeaterService.randomizeMac = config.macRandomizationSetting != SoftApConfigurationCompat.RANDOMIZATION_NONE
     RepeaterService.passphrase = config.passphrase
-    RepeaterService.securityType = config.securityType
     RepeaterService.vendorData = config.vendorData
     applyRepeaterCommonConfiguration(config)
     return true
