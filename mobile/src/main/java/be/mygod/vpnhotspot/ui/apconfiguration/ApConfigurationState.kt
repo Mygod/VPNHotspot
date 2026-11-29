@@ -410,7 +410,13 @@ class ApConfigurationState(
                 if (value.length in 8..63) null else context.getString(R.string.wifi_password_error_length)
             }
             else -> if (value.isNotEmpty()) null else context.getString(R.string.wifi_password_error_required)
-        }
+        } ?: if (!p2pMode && Build.VERSION.SDK_INT >= 30) try {
+            SoftApConfigurationCompat.testPlatformValidity(value, selectedSecurityType)
+            null
+        } catch (e: Exception) {
+            if (e !is IllegalArgumentException && e !is UnsupportedOperationException) Timber.w(e)
+            e.readableMessage
+        } else null
     }
 
     private fun load(config: SoftApConfigurationCompat) {
