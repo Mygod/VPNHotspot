@@ -247,8 +247,10 @@ class ApConfigurationState(
                 SoftApConfigurationCompat.testPlatformTimeoutValidity(it)
             }
         }?.let { return it }
-        // primaryChannel is restored from every option, so it can hold one the current backend does not offer
-        if (checkSupport && p2pMode && primaryChannel !in channelEntries()) {
+        // primaryChannel is restored from every option, so it can hold one the current backend does not offer.
+        // channelEntries also hides options while the capability is unknown (probe pending or failed), but only a
+        // known capability rejects them here; otherwise starting the repeater reports the unsupported channel.
+        if (checkSupport && p2pMode && supplicantCapability != null && primaryChannel !in channelEntries()) {
             return context.getString(R.string.repeater_channel_unsupported, primaryChannel.label(context))
         }
         if (checkSupport && !p2pMode && Build.VERSION.SDK_INT >= 30) try {
