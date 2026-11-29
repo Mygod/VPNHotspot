@@ -615,6 +615,8 @@ NAT66 startup is best effort across these pieces:
 - ICMP registration failure is nonfatal; NAT66 continues without ICMP Echo
   interception. The known transparent raw IPv6 bind `EADDRNOTAVAIL` failure is
   reported only when `uname.release` parses as Linux 5.11.14 or newer.
+- ICMP registration or RA task setup that finds the downstream interface gone (`ENODEV`, or a link lookup that returns no interface) is not reported, and NAT66 continues without that piece as for its other setup failures.
+  The downstream disappeared after the session found it, for example when tethering stopped just before NAT66 started.
 - Unattributable ICMP NFQUEUE packets are dropped and reported as nonfatal
   background state.
 - ICMP error-queue setup failure is reported, but Echo and UDP may continue

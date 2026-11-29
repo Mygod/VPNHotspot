@@ -122,6 +122,7 @@ impl Runtime {
             .await
         {
             Ok(registration) => Some(registration),
+            Err(e) if netlink::is_missing_link(&e) => None,
             Err(e) => {
                 let kernel_release = platform::kernel_release().ok();
                 if e.raw_os_error() != Some(libc::EADDRNOTAVAIL)
@@ -156,6 +157,7 @@ impl Runtime {
                 )
             }) {
             Ok(task) => Some(task),
+            Err(e) if netlink::is_missing_link(&e) => None,
             Err(e) => {
                 report::report_for(
                     Some(call_id),
