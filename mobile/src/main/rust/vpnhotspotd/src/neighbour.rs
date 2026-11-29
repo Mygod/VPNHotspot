@@ -254,11 +254,14 @@ fn neighbour_from_message(
                 address = Some(IpAddr::V6(value));
             }
             NeighbourAttribute::LinkLayerAddress(value) => {
+                // The kernel sends this for any NUD_VALID entry with the device's addr_len, which
+                // is 0 on a device without hardware addresses, so an empty value means none
+                // (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/core/neighbour.c#2585).
                 if value.len() == 6 {
                     let mut bytes = [0u8; 6];
                     bytes.copy_from_slice(&value);
                     lladdr = Some(bytes);
-                } else {
+                } else if !value.is_empty() {
                     report::report_for(
                         Some(call_id),
                         daemon_error_report_with_details(
