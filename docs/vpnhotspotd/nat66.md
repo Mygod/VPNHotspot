@@ -222,7 +222,10 @@ config update from the app) starts a new listener for that MAC. This is the same
 path that retries a failed listener start or an uncommitted capability. The
 client gets no immediate retry, so an external component that keeps aborting
 listeners cannot drive a rebuild loop. NAT66 UDP, IPv4 DNS, and ICMP for that
-MAC are unaffected.
+MAC are unaffected. The released source's counters follow the
+[counter generation](traffic.md#counter-generations) rules for a removed source:
+the next read that finds it inactive ends its generation, and a listener
+recreated after that read counts under a new one.
 
 If it was the session's last NAT66 listener while clients remain, the reconcile
 commits no NAT66 capability. The session then disables NAT66 the way
@@ -721,6 +724,10 @@ removes a MAC, so the loss covers what NAT66 counted between Kotlin's read
 before the replacement and the daemon applying it. Those are separate steps,
 including the replacement's IPC round trip, and nothing bounds the interval
 between them.
+
+Disabling NAT66 after its last listener is released, rather than by a
+replacement, keeps the store past the runtime. The next traffic-counter read
+reports every remaining generation once and drops the store; see [TCP](#tcp).
 
 Reply sockets are process-owned file descriptors rather than routing or
 firewall mutations. Session stop releases listener anchors and association

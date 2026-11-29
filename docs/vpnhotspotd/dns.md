@@ -152,4 +152,6 @@ port, and the interface-wide direct-port `REJECT` no longer catches an unrelated
 socket that later gets that port. The other protocol's DNS listener is
 unaffected. The next replacement (any client or config update from the app)
 starts a new listener for that MAC/protocol through the same path that retries a
-failed listener start.
+failed listener start. DNS counters are kept per MAC, so they end their
+[counter generation](traffic.md#counter-generations) only when the MAC has no DNS
+listener left at a read.
