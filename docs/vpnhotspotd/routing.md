@@ -285,16 +285,12 @@ External mutations:
   `<nat66-prefix> dev <downstream> table local_network`
 - replace IPv6 address on the downstream:
   `<nat66-gateway>/<prefix-len> dev <downstream>`
-- replace IPv6 local route in table 900:
-  `local ::/0 dev lo table 900 metric <downstream-ifindex>`. The metric is the
-  downstream ifindex resolved once at session start, while waiting for the
-  downstream IPv4 address, and sent as `RTA_PRIORITY`. Every NAT66 session
-  needs this route. Linux treats IPv6 routes as the same entry only at the same
-  metric, and a replace with `NLM_F_CREATE` adds a new entry when no same-metric
-  route exists. So each session owns a distinct copy, and one session replacing
-  or deleting its route never touches another downstream's copy. Linux never
-  assigns ifindex 0, so the metric is never the wildcard that a metric-0 delete
-  would be.
+- replace IPv6 local route in table 900: `local ::/0 dev lo table 900 metric <downstream-ifindex>`.
+  The metric is the downstream ifindex resolved once at session start, while waiting for the downstream IPv4 address, and sent as `RTA_PRIORITY`.
+  Every NAT66 session needs this route.
+  Linux treats IPv6 routes as the same entry only at the same metric, and a replace with `NLM_F_CREATE` adds a new entry when no same-metric route exists.
+  So each session owns a distinct copy, and one session replacing or deleting its route never touches another downstream's copy.
+  Linux never assigns ifindex 0, so the metric is never the wildcard that a metric-0 delete would be.
 - NAT66 daemon policy-rule priority is `20600` on API 31+ and `17600` on
   API 29..30.
 - in protocol-rule mode, replace one IPv6 policy rule per active NAT66
@@ -308,19 +304,14 @@ External mutations:
 
 Rollback:
 
-- delete the same route, address, local route, and policy rule. The local-route
-  delete always carries the session's metric from the applied mutation, so it
-  removes only that session's copy even after the downstream interface is gone
-  or re-created; a metric-0 delete would match any metric.
+- delete the same route, address, local route, and policy rule.
+  The local-route delete always carries the session's metric from the applied mutation, so it removes only that session's copy even after the downstream interface is gone or re-created; a metric-0 delete would match any metric.
 
 Clean:
 
-- flush IPv6 routes from table 900, which removes every session's local route
-  whatever its metric, including routes left behind by process death. Until
-  Clean, a route left by a dead daemon is harmless: it only provides local
-  delivery for policy rules that select table 900. A later session that gets
-  the same ifindex replaces it in place, and one with a different ifindex adds
-  its own copy.
+- flush IPv6 routes from table 900, which removes every session's local route whatever its metric, including routes left behind by process death.
+  Until Clean, a route left by a dead daemon is harmless: it only provides local delivery for policy rules that select table 900.
+  A later session that gets the same ifindex replaces it in place, and one with a different ifindex adds its own copy.
 - reconstruct `<nat66-prefix>` and `<nat66-gateway>` for every current
   interface from the Clean prefix seed, then delete the gateway address and
   table 97 route for each interface.
@@ -491,21 +482,18 @@ gateway is refused as before. If its insert fails, nothing of it is installed.
 Process death leaves these rules in place until Clean, which flushes and deletes
 the NAT66 filter chains.
 
-These rules exist only while NAT66 has a committed capability. Four triggers
-disable NAT66 while the app's IPv6 mode is NAT:
+These rules exist only while NAT66 has a committed capability.
+Four triggers disable NAT66 while the app's IPv6 mode is NAT:
 
-- the process-wide NAT66 firewall base fails to install at session start, even
-  with no clients;
+- the process-wide NAT66 firewall base fails to install at session start, even with no clients;
 - startup commits no listener while clients are present;
 - a replacement commits no listener while clients are present;
-- the session's last listener is released after terminal listener errors while
-  clients remain.
+- the session's last listener is released after terminal listener errors while clients remain.
 
-A replacement that commits nothing because the last client left does not
-disable NAT66. After any of the four triggers the rules are gone,
-and NAT mode sets no `ipv6_block` rules in their place. Android's own IPv6
-tethering can then forward native IPv6 that bypasses the VPN until the session
-restarts. See [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
+A replacement that commits nothing because the last client left does not disable NAT66.
+After any of the four triggers the rules are gone, and NAT mode sets no `ipv6_block` rules in their place.
+Android's own IPv6 tethering can then forward native IPv6 that bypasses the VPN until the session restarts.
+See [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
 
 The mark value is `DAEMON_REPLY_MARK/DAEMON_REPLY_MARK_MASK`.
 
@@ -793,70 +781,46 @@ grow, so the daemon caps neither the set nor the rule count.
 
 ### Closed Daemon Listener Withdrawal
 
-Trigger: a committed DNS or NAT66 listener loop ends on a terminal error. For
-TCP that is an accept error: the socket no longer listens, or descriptor or
-memory exhaustion or an LSM denial. For UDP it is an LSM receive denial (see
-[Errors](errors.md#tcp-accept-loops)). The loop marks its listener runtime
-closed and wakes the session-control task. That task, in the same order as
-replacement and stop, releases the runtime and reconciles routing from the
-current config with that MAC/protocol port removed from the committed DNS or
-NAT66 ports. The released port adds no state. The release runs the same full
-reconcile as a replacement, though, so it can also apply any desired mutation
-that an earlier reconcile failed to install, as every reconcile does.
+Trigger: a committed DNS or NAT66 listener loop ends on a terminal error.
+For TCP that is an accept error: the socket no longer listens, or descriptor or memory exhaustion or an LSM denial.
+For UDP it is an LSM receive denial (see [Errors](errors.md#tcp-accept-loops)).
+The loop marks its listener runtime closed and wakes the session-control task.
+That task, in the same order as replacement and stop, releases the runtime and reconciles routing from the current config with that MAC/protocol port removed from the committed DNS or NAT66 ports.
+The released port adds no state.
+The release runs the same full reconcile as a replacement, though, so it can also apply any desired mutation that an earlier reconcile failed to install, as every reconcile does.
 
-For a DNS listener, the reconcile deletes that MAC/protocol's
-[redirect and direct-port guard](#ipv4-dns-redirect):
+For a DNS listener, the reconcile deletes that MAC/protocol's [redirect and direct-port guard](#ipv4-dns-redirect):
 
 - `iptables -t nat -D vpnhotspot_dns_nat -i <downstream> -p <tcp|udp> -m mac --mac-source <mac> -d <downstream-ipv4> --dport 53 -j DNAT --to-destination :<released-port>`
 - `iptables -t filter -D vpnhotspot_dns_input -i <downstream> -p <tcp|udp> -d <downstream-ipv4> --dport <released-port> -m conntrack --ctorigdst <downstream-ipv4> --ctorigdstport 53 -j RETURN`
 - `iptables -t filter -D vpnhotspot_dns_input -p <tcp|udp> --dport <released-port> -j REJECT --reject-with <tcp-reset|icmp-port-unreachable>`
 
-That client's DNS over that protocol then reaches the
-[gateway DNS denial](#ipv4-gateway-dns-denial) rules and is rejected. The
-interface-wide direct-port `REJECT` no longer applies to an unrelated socket that
-the kernel later gives the released port. Other DNS state is per session and
-unchanged.
+That client's DNS over that protocol then reaches the [gateway DNS denial](#ipv4-gateway-dns-denial) rules and is rejected.
+The interface-wide direct-port `REJECT` no longer applies to an unrelated socket that the kernel later gives the released port.
+Other DNS state is per session and unchanged.
 
 For a NAT66 listener, the reconcile deletes:
 
-- that MAC/protocol listener rule:
-  `ip6tables -t mangle -D vpnhotspot_v6_protocols -i <downstream> -p <tcp|udp> -m mac --mac-source <mac> -j TPROXY --on-ip ::1 --on-port <released-port>`,
-  with `--tproxy-mark 0x10000000/0x10000000` in fwmark fallback mode;
-- when no other client keeps a listener for that protocol: the gateway DNS
-  prelude rules for the protocol and, in protocol-rule mode, the
-  `iif <downstream> priority <nat66-daemon-priority> ipproto <tcp|udp> lookup 900`
-  policy rule;
-- when no TCP or UDP listener remains in the session: every NAT66 section here
-  whose condition is a committed TCP or UDP capability, plus the ICMP Echo
-  NFQUEUE rule. That includes the gateway input group of the
-  [NAT66 filter rules](#nat66-filter-rules), the
-  [phone address returns](#nat66-phone-address-returns), which require the
-  session firewall, the [client NAT66 allow rules](#client-nat66-allow-rules),
-  and this session's `local ::/0 dev lo table 900 metric <downstream-ifindex>`
-  route. Other NAT66 downstreams keep their own copies of that route. If clients
-  remain, the session then disables NAT66 as a replacement that commits no NAT66
-  listener does. It reconciles again without `ipv6_nat`, which by then removes
-  no rule but stops following the phone's IPv6 addresses, and it stops the NAT66
-  runtime. Stopping it sends the zero-lifetime RA
-  withdrawal described in [NAT66](nat66.md#router-advertisements). In NAT mode
-  the downstream then has no NAT66 forwarding rejects and no daemon RA
-  suppression, so it behaves as in System mode. See
-  [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
+- that MAC/protocol listener rule: `ip6tables -t mangle -D vpnhotspot_v6_protocols -i <downstream> -p <tcp|udp> -m mac --mac-source <mac> -j TPROXY --on-ip ::1 --on-port <released-port>`, with `--tproxy-mark 0x10000000/0x10000000` in fwmark fallback mode;
+- when no other client keeps a listener for that protocol: the gateway DNS prelude rules for the protocol and, in protocol-rule mode, the `iif <downstream> priority <nat66-daemon-priority> ipproto <tcp|udp> lookup 900` policy rule;
+- when no TCP or UDP listener remains in the session: every NAT66 section here whose condition is a committed TCP or UDP capability, plus the ICMP Echo NFQUEUE rule.
+  That includes the gateway input group of the [NAT66 filter rules](#nat66-filter-rules), the [phone address returns](#nat66-phone-address-returns), which require the session firewall, the [client NAT66 allow rules](#client-nat66-allow-rules), and this session's `local ::/0 dev lo table 900 metric <downstream-ifindex>` route.
+  Other NAT66 downstreams keep their own copies of that route.
+  If clients remain, the session then disables NAT66 as a replacement that commits no NAT66 listener does.
+  It reconciles again without `ipv6_nat`, which by then removes no rule but stops following the phone's IPv6 addresses, and it stops the NAT66 runtime.
+  Stopping it sends the zero-lifetime RA withdrawal described in [NAT66](nat66.md#router-advertisements).
+  In NAT mode the downstream then has no NAT66 forwarding rejects and no daemon RA suppression, so it behaves as in System mode.
+  See [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
 
-A netlink deletion that fails for any reason other than missing state is
-reported as `routing.delete_rule`, `routing.delete_route`, or
-`routing.delete_address`. It stays in the applied set, so the next reconcile or
-session stop retries it. An iptables deletion is retained and reported as
-`routing.iptables_delete` only when `ip6tables-restore` or `iptables-restore`
-cannot be run. `IptablesRule::delete` treats a nonzero restore exit as success,
-whether the rule was missing or the deletion failed for another reason. Such a
-rule leaves the applied set without a report and is not retried before Clean.
-This predates the listener release path and is a known deferred issue. The next
-replacement re-adds the MAC/protocol rule with a new listener port. The rules
-are the same deterministic rules as above, so normal stop and Clean need no
-extra handling. If the process dies between the loop exit and the reconcile,
-the stale rule targets a released port until Clean flushes the DNS or NAT66
-chains.
+A netlink deletion that fails for any reason other than missing state is reported as `routing.delete_rule`, `routing.delete_route`, or `routing.delete_address`.
+It stays in the applied set, so the next reconcile or session stop retries it.
+An iptables deletion is retained and reported as `routing.iptables_delete` only when `ip6tables-restore` or `iptables-restore` cannot be run.
+`IptablesRule::delete` treats a nonzero restore exit as success, whether the rule was missing or the deletion failed for another reason.
+Such a rule leaves the applied set without a report and is not retried before Clean.
+This predates the listener release path and is a known deferred issue.
+The next replacement re-adds the MAC/protocol rule with a new listener port.
+The rules are the same deterministic rules as above, so normal stop and Clean need no extra handling.
+If the process dies between the loop exit and the reconcile, the stale rule targets a released port until Clean flushes the DNS or NAT66 chains.
 
 ### NAT66 ICMPv6 Control Returns
 

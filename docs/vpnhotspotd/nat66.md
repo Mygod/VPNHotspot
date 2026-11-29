@@ -152,109 +152,77 @@ context for accepted connections. The TCP runtime:
 - connects an upstream TCP socket on that network;
 - relays bytes bidirectionally, preserving TCP half-close semantics.
 
-The listener's accept loop follows the shared
-[TCP accept classification](errors.md#tcp-accept-loops). Non-transient accept
-errors are reported as `nat66.tcp_accept` with downstream, MAC, and listener
-port. The downstream name is captured when the listener starts, because it is
-immutable for the session, so reporting never waits on the session config
-lock. From the kernel, `EINVAL` means the listener has left `TCP_LISTEN`. The
-likely cause is an abort from outside the daemon, such as `SOCK_DESTROY`
-reaching `tcp_abort` during a downstream teardown, but nothing has tied a
-specific component to it. Bionic's `accept4` also dispatches to
-`netdClientAccept4`, which can fail one already-accepted connection with an
-fwmarkd error. So `EINVAL` is terminal only when `SO_ACCEPTCONN` then does not
-read true (false, or the read fails). A socket that still reads as listening
-gets a non-terminal report with `so_acceptconn` set to `true`, and the loop keeps
-accepting. Descriptor or memory exhaustion (`EMFILE`, `ENFILE`, `ENOMEM`) and
-LSM denials (`EACCES`, `EPERM`) are also terminal. They fail before the kernel
-dequeues the connection, so they would repeat without waiting; the shared
-classification explains why. `EMFILE` is per process, so it can end every NAT66
-TCP listener at once. On a terminal error the loop reports once and exits,
-releasing the listener fd. Before releasing it, the loop reads the listener's
-state into the report:
+The listener's accept loop follows the shared [TCP accept classification](errors.md#tcp-accept-loops).
+Non-transient accept errors are reported as `nat66.tcp_accept` with downstream, MAC, and listener port.
+The downstream name is captured when the listener starts, because it is immutable for the session, so reporting never waits on the session config lock.
+From the kernel, `EINVAL` means the listener has left `TCP_LISTEN`.
+The likely cause is an abort from outside the daemon, such as `SOCK_DESTROY` reaching `tcp_abort` during a downstream teardown, but nothing has tied a specific component to it.
+Bionic's `accept4` also dispatches to `netdClientAccept4`, which can fail one already-accepted connection with an fwmarkd error.
+So `EINVAL` is terminal only when `SO_ACCEPTCONN` then does not read true (false, or the read fails).
+A socket that still reads as listening gets a non-terminal report with `so_acceptconn` set to `true`, and the loop keeps accepting.
+Descriptor or memory exhaustion (`EMFILE`, `ENFILE`, `ENOMEM`) and LSM denials (`EACCES`, `EPERM`) are also terminal.
+They fail before the kernel dequeues the connection, so they would repeat without waiting; the shared classification explains why.
+`EMFILE` is per process, so it can end every NAT66 TCP listener at once.
+On a terminal error the loop reports once and exits, releasing the listener fd.
+Before releasing it, the loop reads the listener's state into the report:
 
-- `so_acceptconn`: the `SO_ACCEPTCONN` read; for `EINVAL` it is what made the
-  error terminal;
-- `tcpi_state`: `TCP_INFO.tcpi_state`, where `10` is `TCP_LISTEN` and `7` is
-  `TCP_CLOSE`;
-- `so_error`: the pending `SO_ERROR`, which the read clears. `ECONNABORTED`
-  points to `tcp_abort` (the `SOCK_DESTROY` path), and `0` points to
-  `shutdown` or a disconnect;
-- `so_cookie` and `created_so_cookie`: `SO_COOKIE` now and as read when the
-  listener was created. Equal values rule out the fd naming a different socket;
+- `so_acceptconn`: the `SO_ACCEPTCONN` read; for `EINVAL` it is what made the error terminal;
+- `tcpi_state`: `TCP_INFO.tcpi_state`, where `10` is `TCP_LISTEN` and `7` is `TCP_CLOSE`;
+- `so_error`: the pending `SO_ERROR`, which the read clears.
+  `ECONNABORTED` points to `tcp_abort` (the `SOCK_DESTROY` path), and `0` points to `shutdown` or a disconnect;
+- `so_cookie` and `created_so_cookie`: `SO_COOKIE` now and as read when the listener was created.
+  Equal values rule out the fd naming a different socket;
 - `local_address`: the current `getsockname` address;
 - `age_ms`: time since the listener was created.
 
-Each probe that fails records `unavailable: <error>` in its own value without
-replacing the accept error. For example, kernels without `SO_COOKIE` report
-`ENOPROTOOPT` there.
+Each probe that fails records `unavailable: <error>` in its own value without replacing the accept error.
+For example, kernels without `SO_COOKIE` report `ENOPROTOOPT` there.
 
-A socket that left `TCP_LISTEN` was already unhashed by the kernel, which
-released its ephemeral port. For the other terminal errors, closing the fd
-releases it. Left in place, that MAC's TPROXY rule would make
-TPROXY drop the client's new connections, or steer them into another client's
-listener if a later NAT66 TCP listener is assigned the same port. So after a
-terminal accept error the loop cancels its own listener stop token and wakes the
-runtime's listener-closed `Notify`. Cancelling the token also ends that
-listener's already-accepted connections, as when the client loses TCP
-capability. The accept task does not touch routing itself.
+A socket that left `TCP_LISTEN` was already unhashed by the kernel, which released its ephemeral port.
+For the other terminal errors, closing the fd releases it.
+Left in place, that MAC's TPROXY rule would make TPROXY drop the client's new connections, or steer them into another client's listener if a later NAT66 TCP listener is assigned the same port.
+So after a terminal accept error the loop cancels its own listener stop token and wakes the runtime's listener-closed `Notify`.
+Cancelling the token also ends that listener's already-accepted connections, as when the client loses TCP capability.
+The accept task does not touch routing itself.
 
-The session-control task, which already orders replacement, counter reads, and
-stop, also waits on that `Notify`. When woken, it drops every TCP or UDP
-listener runtime whose stop token is cancelled. It then reconciles routing from the
-current config without those ports, as a replacement that commits fewer ports
-would; [routing](routing.md#closed-daemon-listener-withdrawal) lists the
-deleted rules. Owner-side cancellation always removes the runtime in the same
-step, so only a loop's own cancellation leaves a cancelled token behind:
+The session-control task, which already orders replacement, counter reads, and stop, also waits on that `Notify`.
+When woken, it drops every TCP or UDP listener runtime whose stop token is cancelled.
+It then reconciles routing from the current config without those ports, as a replacement that commits fewer ports would; [routing](routing.md#closed-daemon-listener-withdrawal) lists the deleted rules.
+Owner-side cancellation always removes the runtime in the same step, so only a loop's own cancellation leaves a cancelled token behind:
 
 - if the client was removed in the meantime, there is nothing left to release;
-- if a newer listener exists for the same MAC, its token is fresh and it is
-  kept;
-- if the session stops first, the runtime and any pending wakeup are dropped
-  together.
+- if a newer listener exists for the same MAC, its token is fresh and it is kept;
+- if the session stops first, the runtime and any pending wakeup are dropped together.
 
-Until the next replacement, that client's IPv6 TCP is not proxied. That includes
-TCP DNS to the NAT66 gateway, which the same listener serves. Without the
-TPROXY rule, its new connections are no longer diverted to the daemon. While the
-session keeps any NAT66 capability, they fall to the NAT66 filter rules, which
-reject non-daemon IPv6 from the downstream. The next replacement (any client or
-config update from the app) starts a new listener for that MAC. This is the same
-path that retries a failed listener start or an uncommitted capability. The
-client gets no immediate retry, so an external component that keeps aborting
-listeners cannot drive a rebuild loop. NAT66 UDP, IPv4 DNS, and ICMP for that
-MAC are unaffected. The released source's counters follow the
-[counter generation](traffic.md#counter-generations) rules for a removed source:
-the next read that finds it inactive ends its generation, and a listener
-recreated after that read counts under a new one.
+Until the next replacement, that client's IPv6 TCP is not proxied.
+That includes TCP DNS to the NAT66 gateway, which the same listener serves.
+Without the TPROXY rule, its new connections are no longer diverted to the daemon.
+While the session keeps any NAT66 capability, they fall to the NAT66 filter rules, which reject non-daemon IPv6 from the downstream.
+The next replacement (any client or config update from the app) starts a new listener for that MAC.
+This is the same path that retries a failed listener start or an uncommitted capability.
+The client gets no immediate retry, so an external component that keeps aborting listeners cannot drive a rebuild loop.
+NAT66 UDP, IPv4 DNS, and ICMP for that MAC are unaffected.
+The released source's counters follow the [counter generation](traffic.md#counter-generations) rules for a removed source: the next read that finds it inactive ends its generation, and a listener recreated after that read counts under a new one.
 
-If it was the session's last NAT66 listener while clients remain, the reconcile
-commits no NAT66 capability. The session then disables NAT66 the way
-`replace_config` does when a replacement commits no NAT66 listener:
+If it was the session's last NAT66 listener while clients remain, the reconcile commits no NAT66 capability.
+The session then disables NAT66 the way `replace_config` does when a replacement commits no NAT66 listener:
 
 - it reconciles routing again without `ipv6_nat`;
 - it publishes `ipv6_nat` as unset in the shared config;
-- it stops the NAT66 runtime. That drops the ICMP Echo registration, ends the
-  RA task, and withdraws the advertised gateway prefix with a zero-lifetime RA.
-  The session first keeps the runtime's counter store. The next traffic counter
-  read returns its final TCP, UDP, and ICMPv6 counters once and drops it, as
-  removed per-MAC sources are retired. This asynchronous stop has no preceding
-  app counter read to flush them.
+- it stops the NAT66 runtime.
+  That drops the ICMP Echo registration, ends the RA task, and withdraws the advertised gateway prefix with a zero-lifetime RA.
+  The session first keeps the runtime's counter store.
+  The next traffic counter read returns its final TCP, UDP, and ICMPv6 counters once and drops it, as removed per-MAC sources are retired.
+  This asynchronous stop has no preceding app counter read to flush them.
 
-Otherwise the RA task would keep advertising a gateway whose address and
-interception were withdrawn. NAT66 then stays disabled for the rest of the
-session, as after a replacement that commits nothing; a session restart brings
-it back. Until then, IPv6 on that downstream behaves as in System mode and can
-bypass the VPN; see
-[Disabled NAT66 In NAT Mode](#disabled-nat66-in-nat-mode). Withdrawing this
-session's NAT66 routing deletes only its own table-900
-local route. Each NAT66 session owns a copy keyed by its downstream ifindex (see
-[routing](routing.md#nat66-routes-address-and-policy-rule)), so other NAT66
-downstreams keep local delivery.
+Otherwise the RA task would keep advertising a gateway whose address and interception were withdrawn.
+NAT66 then stays disabled for the rest of the session, as after a replacement that commits nothing; a session restart brings it back.
+Until then, IPv6 on that downstream behaves as in System mode and can bypass the VPN; see [Disabled NAT66 In NAT Mode](#disabled-nat66-in-nat-mode).
+Withdrawing this session's NAT66 routing deletes only its own table-900 local route.
+Each NAT66 session owns a copy keyed by its downstream ifindex (see [routing](routing.md#nat66-routes-address-and-policy-rule)), so other NAT66 downstreams keep local delivery.
 
-The release reconciles from a snapshot of the session config and does not hold
-the config lock across routing, so DNS and NAT66 work for other clients does not
-wait on `iptables-restore`. Nothing is published until routing has committed,
-and only the NAT66 disable publishes anything.
+The release reconciles from a snapshot of the session config and does not hold the config lock across routing, so DNS and NAT66 work for other clients does not wait on `iptables-restore`.
+Nothing is published until routing has committed, and only the NAT66 disable publishes anything.
 
 Connection setup failures caused by the remote path are logged and consumed.
 When `android_setsocknetwork` reports `ENONET`, the selected upstream network
@@ -334,19 +302,14 @@ over an internal channel. If an association closes, the listener removes it only
 when the close event matches the current association ID for that key; stale
 close events from an older task must not remove a newer association.
 
-Listener receive errors other than `WouldBlock` and `Interrupted` are reported
-as `nat66.udp_recv` with the MAC. `EACCES` and `EPERM` come from the LSM
-`socket_recvmsg` hook, which runs before the protocol receive and leaves the
-datagram queued, so they would repeat without waiting. They end the listener
-loop through the same release path as a terminal TCP accept error (see
-[TCP](#tcp)). The loop cancels its own listener token, which also cancels its
-associations and DNS query tasks, and wakes the session owner. The owner then
-drops the UDP runtime and withdraws its TPROXY rule, and the next replacement
-starts a new listener. Every other receive error either consumes its datagram
-or returns a pending `SO_ERROR` that the read clears. For those the listener
-waits for readiness again, and the next `EAGAIN` clears Tokio readiness. A UDP
-socket polls `EPOLLHUP` only after both directions are shut down, which the
-daemon never does to its listener, so those errors cannot spin the loop.
+Listener receive errors other than `WouldBlock` and `Interrupted` are reported as `nat66.udp_recv` with the MAC.
+`EACCES` and `EPERM` come from the LSM `socket_recvmsg` hook, which runs before the protocol receive and leaves the datagram queued, so they would repeat without waiting.
+They end the listener loop through the same release path as a terminal TCP accept error (see [TCP](#tcp)).
+The loop cancels its own listener token, which also cancels its associations and DNS query tasks, and wakes the session owner.
+The owner then drops the UDP runtime and withdraws its TPROXY rule, and the next replacement starts a new listener.
+Every other receive error either consumes its datagram or returns a pending `SO_ERROR` that the read clears.
+For those the listener waits for readiness again, and the next `EAGAIN` clears Tokio readiness.
+A UDP socket polls `EPOLLHUP` only after both directions are shut down, which the daemon never does to its listener, so those errors cannot spin the loop.
 
 The control process owns one reply socket pool for every NAT66 UDP listener in
 every session. Its reply mark is immutable, and it serializes create-or-reuse
@@ -627,12 +590,9 @@ NAT66 startup is best effort across these pieces:
 
 - Per-MAC TCP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
-- A terminal per-MAC TCP accept error (a closed listener, or descriptor or
-  memory exhaustion or an LSM denial) is reported once with listener-state
-  diagnostics. The session releases that listener and withdraws its TPROXY
-  rule, and the next replacement starts a new one; see [TCP](#tcp).
-- A per-MAC UDP receive LSM denial (`EACCES`, `EPERM`) is reported once and
-  releases that UDP listener the same way; see [UDP](#udp).
+- A terminal per-MAC TCP accept error (a closed listener, or descriptor or memory exhaustion or an LSM denial) is reported once with listener-state diagnostics.
+  The session releases that listener and withdraws its TPROXY rule, and the next replacement starts a new one; see [TCP](#tcp).
+- A per-MAC UDP receive LSM denial (`EACCES`, `EPERM`) is reported once and releases that UDP listener the same way; see [UDP](#udp).
 - Per-MAC UDP listener setup or routing failure is nonfatal; NAT66 continues
   without that MAC/protocol interception when other capabilities started.
 - RA task setup failure is nonfatal; existing NAT66 interception may continue,
@@ -661,40 +621,28 @@ NAT66 startup is best effort across these pieces:
 - Runtime packet parse failures, unmapped errors, and ordinary remote failures
   should be dropped or logged without stopping the session.
 
-Session startup treats total NAT66 startup failure as optional at the session
-level: if clients are present and NAT66 commits no TCP or UDP listener, it
-disables `ipv6_nat` in the shared config and starts routing without NAT66
-interception. If there are no clients yet, NAT66 remains eligible for a later
-replacement instead of being treated as failed. Releasing the session's last
-NAT66 listener after a terminal listener error disables NAT66 the same way; see
-[TCP](#tcp).
+Session startup treats total NAT66 startup failure as optional at the session level: if clients are present and NAT66 commits no TCP or UDP listener, it disables `ipv6_nat` in the shared config and starts routing without NAT66 interception.
+If there are no clients yet, NAT66 remains eligible for a later replacement instead of being treated as failed.
+Releasing the session's last NAT66 listener after a terminal listener error disables NAT66 the same way; see [TCP](#tcp).
 
 ### Disabled NAT66 In NAT Mode
 
 Four triggers disable NAT66 for a session while the app's IPv6 mode is NAT:
 
-- the process-wide NAT66 firewall base fails to install at session start, even
-  with no clients;
+- the process-wide NAT66 firewall base fails to install at session start, even with no clients;
 - session startup commits no TCP or UDP listener while clients are present;
 - a replacement commits no TCP or UDP listener while clients are present;
-- releasing the session's last NAT66 listener after terminal listener errors
-  while clients remain.
+- releasing the session's last NAT66 listener after terminal listener errors while clients remain.
 
-A replacement that commits nothing because the last client left does not disable
-NAT66. That is the deferred empty-client state, and a later client reactivates
-it.
+A replacement that commits nothing because the last client left does not disable NAT66.
+That is the deferred empty-client state, and a later client reactivates it.
 
-The session then runs like System mode for IPv6. The app sets `ipv6_block` only
-in Block mode, so nothing replaces the NAT66 forwarding rejects or the RA task's
-suppression of other downstream prefixes, both of which the disable withdrew. If
-the upstream has native IPv6, Android's own IPv6 tethering can then give clients
-addresses whose traffic bypasses the VPN, until the session restarts.
+The session then runs like System mode for IPv6.
+The app sets `ipv6_block` only in Block mode, so nothing replaces the NAT66 forwarding rejects or the RA task's suppression of other downstream prefixes, both of which the disable withdrew.
+If the upstream has native IPv6, Android's own IPv6 tethering can then give clients addresses whose traffic bypasses the VPN, until the session restarts.
 
-This is a deliberate best-effort fallback rather than a fail-closed block. It is
-never silent: every cause first produces a structured nonfatal report, such as
-`control.start_session.ipv6_nat_firewall_base`, `nat66.tcp_start`,
-`nat66.udp_start`, a `routing.apply*` failure, `nat66.tcp_accept`, or
-`nat66.udp_recv`, which the app shows as a snackbar or toast.
+This is a deliberate best-effort fallback rather than a fail-closed block.
+It is never silent: every cause first produces a structured nonfatal report, such as `control.start_session.ipv6_nat_firewall_base`, `nat66.tcp_start`, `nat66.udp_start`, a `routing.apply*` failure, `nat66.tcp_accept`, or `nat66.udp_recv`, which the app shows as a snackbar or toast.
 
 ## Cleanup
 
@@ -725,9 +673,8 @@ before the replacement and the daemon applying it. Those are separate steps,
 including the replacement's IPC round trip, and nothing bounds the interval
 between them.
 
-Disabling NAT66 after its last listener is released, rather than by a
-replacement, keeps the store past the runtime. The next traffic-counter read
-reports every remaining generation once and drops the store; see [TCP](#tcp).
+Disabling NAT66 after its last listener is released, rather than by a replacement, keeps the store past the runtime.
+The next traffic-counter read reports every remaining generation once and drops the store; see [TCP](#tcp).
 
 Reply sockets are process-owned file descriptors rather than routing or
 firewall mutations. Session stop releases listener anchors and association

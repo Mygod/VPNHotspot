@@ -113,45 +113,32 @@ one stderr log per query. Listener setup failures do not stop the session.
 Routing omits the missing DNS redirect, so normal IP traffic and manually
 configured downstream DNS can still work.
 
-Per-MAC listener setup and routing failures remove only that MAC/protocol DNS
-capability. If a listener was staged but routing did not commit the matching
-MAC redirect and direct-port guard, the staged listener is cancelled before the
-session publishes committed capabilities. A TCP listener accept failure after
-cancellation is treated as teardown; transient active-listener accept failures
-are retried. Some accept errors repeat without waiting, and retrying them would
-spin; [Errors](errors.md#tcp-accept-loops) lists them and explains why. They
-are:
+Per-MAC listener setup and routing failures remove only that MAC/protocol DNS capability.
+If a listener was staged but routing did not commit the matching MAC redirect and direct-port guard, the staged listener is cancelled before the session publishes committed capabilities.
+A TCP listener accept failure after cancellation is treated as teardown; transient active-listener accept failures are retried.
+Some accept errors repeat without waiting, and retrying them would spin; [Errors](errors.md#tcp-accept-loops) lists them and explains why.
+They are:
 
-- `EINVAL` once `SO_ACCEPTCONN` no longer reads true, because the socket has
-  left `TCP_LISTEN` and can never accept again;
+- `EINVAL` once `SO_ACCEPTCONN` no longer reads true, because the socket has left `TCP_LISTEN` and can never accept again;
 - descriptor or memory exhaustion: `EMFILE`, `ENFILE`, or `ENOMEM`;
 - an LSM denial: `EACCES` or `EPERM`.
 
-On such an error the TCP loop reports `dns.tcp_accept` once, including the
-`SO_ACCEPTCONN` read (or its error) as `so_acceptconn`, and exits. `EMFILE` is
-per process, so it can end every TCP DNS listener at once.
+On such an error the TCP loop reports `dns.tcp_accept` once, including the `SO_ACCEPTCONN` read (or its error) as `so_acceptconn`, and exits.
+`EMFILE` is per process, so it can end every TCP DNS listener at once.
 
-The UDP loop ends the same way on `EACCES` or `EPERM` from a receive, an LSM
-denial that leaves the datagram queued, and reports `dns.udp_recv` once. Other
-UDP receive errors consume their datagram, so they are reported and the loop
-keeps receiving. NAT66 listeners share this classification.
+The UDP loop ends the same way on `EACCES` or `EPERM` from a receive, an LSM denial that leaves the datagram queued, and reports `dns.udp_recv` once.
+Other UDP receive errors consume their datagram, so they are reported and the loop keeps receiving.
+NAT66 listeners share this classification.
 
-An ending loop cancels its own listener token and wakes the DNS runtime's
-listener-closed `Notify`. The session-control task, which already orders
-replacement, counter reads, and stop, waits on it. It drops every DNS listener
-runtime whose token is cancelled and reconciles routing without those ports.
-That deletes the MAC/protocol redirect and its direct-port guard; see
-[routing](routing.md#closed-daemon-listener-withdrawal). The same ordering and
-race rules as the [NAT66 release](nat66.md#tcp) apply. A client removed in the
-meantime leaves nothing to release, and a newer listener for the same MAC has
-a fresh token.
+An ending loop cancels its own listener token and wakes the DNS runtime's listener-closed `Notify`.
+The session-control task, which already orders replacement, counter reads, and stop, waits on it.
+It drops every DNS listener runtime whose token is cancelled and reconciles routing without those ports.
+That deletes the MAC/protocol redirect and its direct-port guard; see [routing](routing.md#closed-daemon-listener-withdrawal).
+The same ordering and race rules as the [NAT66 release](nat66.md#tcp) apply.
+A client removed in the meantime leaves nothing to release, and a newer listener for the same MAC has a fresh token.
 
-DNS over that protocol for that client then stops. Its queries to the gateway
-hit the gateway DNS denial rules and are rejected, not redirected to a released
-port, and the interface-wide direct-port `REJECT` no longer catches an unrelated
-socket that later gets that port. The other protocol's DNS listener is
-unaffected. The next replacement (any client or config update from the app)
-starts a new listener for that MAC/protocol through the same path that retries a
-failed listener start. DNS counters are kept per MAC, so they end their
-[counter generation](traffic.md#counter-generations) only when the MAC has no DNS
-listener left at a read.
+DNS over that protocol for that client then stops.
+Its queries to the gateway hit the gateway DNS denial rules and are rejected, not redirected to a released port, and the interface-wide direct-port `REJECT` no longer catches an unrelated socket that later gets that port.
+The other protocol's DNS listener is unaffected.
+The next replacement (any client or config update from the app) starts a new listener for that MAC/protocol through the same path that retries a failed listener start.
+DNS counters are kept per MAC, so they end their [counter generation](traffic.md#counter-generations) only when the MAC has no DNS listener left at a read.

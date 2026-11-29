@@ -128,16 +128,10 @@ Downstream IPv4 discovery is still required before a session can be established.
 After that point, DNS, NAT66, and routing setup failures remove only the
 affected MAC/protocol capability or mutation from the best-effort setup result.
 
-After the session is installed, Rust publishes a session-control handle and
-sends an event ACK. Read, replace, and stop operations enqueue commands through
-that handle; the start-session task owns the session runtime and processes those
-commands in order. The same task also wakes when a DNS or NAT66 listener loop
-ends on a terminal error, and it releases that listener and reconciles routing
-in the same order as commands (see [DNS](dns.md) and [NAT66](nat66.md#tcp)).
-When cancelled normally, it
-removes the control handle from the slot, drains already queued commands, stops
-the session runtimes, removes the session from daemon state, and releases any
-same-downstream start waiting behind that teardown.
+After the session is installed, Rust publishes a session-control handle and sends an event ACK.
+Read, replace, and stop operations enqueue commands through that handle; the start-session task owns the session runtime and processes those commands in order.
+The same task also wakes when a DNS or NAT66 listener loop ends on a terminal error, and it releases that listener and reconciles routing in the same order as commands (see [DNS](dns.md) and [NAT66](nat66.md#tcp)).
+When cancelled normally, it removes the control handle from the slot, drains already queued commands, stops the session runtimes, removes the session from daemon state, and releases any same-downstream start waiting behind that teardown.
 
 After the ACK, the daemon updates process-wide IPsec tracking for each active
 session's upstream interface names and upstream generation. The tracked upstream
