@@ -281,6 +281,7 @@ accepted the socket but cannot route that destination, for example a fallback
 network without a usable IPv6 route. NAT66 logs the failure with MAC, client,
 destination, selected network, and role, then drops the datagram without creating
 an association. Other UDP setup/connect failures remain structured nonfatals.
+`EADDRNOTAVAIL` from the connect is also logged and dropped like `EHOSTUNREACH` and `ENETUNREACH`, because it means the kernel's source address selection found no IPv6 source address for that destination ([`ip6_dst_lookup_tail`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/ip6_output.c#1121), [`ipv6_dev_get_saddr`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/addrconf.c#1856)), for example on a fallback network without an IPv6 address.
 
 Each association has one task that owns upstream receives and downstream
 responses. The listener owns downstream receives and association creation. The
@@ -526,6 +527,8 @@ proxied. Atomic fragments continue through the ordinary Echo path.
 If the selected network reports host- or network-unreachable during the
 upstream Echo send, the daemon logs the route loss, removes the Echo allocation,
 and drops the intercepted request without emitting a structured nonfatal.
+Creating a network's Echo upstream socket binds it with `android_setsocknetwork`, so it can hit the same `ENONET` setup loss as [Network Selection](#network-selection) describes.
+The daemon then logs the loss with the client, destination, and network, removes the Echo allocation, and drops the intercepted request without emitting a structured nonfatal.
 
 Echo upstream sockets are per Android network and shared with UDP ICMP error
 translation. They stay alive while that network has Echo allocations or UDP
@@ -547,6 +550,9 @@ generated IPv6 packet stays within the IPv6 minimum MTU. Expected kernel socket
 errors from remote ICMP delivery are consumed after error-queue processing when
 no daemon-owned quote can be mapped. Unmapped remote ICMP errors are not guessed
 into downstream errors.
+A quoted UDP header with a zero checksum is left unmapped too, because IPv6 UDP requires a checksum ([RFC 8200 section 8.1](https://www.rfc-editor.org/rfc/rfc8200#section-8.1)) and reverse translation can only adjust an existing one incrementally.
+The daemon never sets `UDP_NO_CHECK6_TX` on its upstream UDP sockets, so their datagrams always carry a checksum, and Linux writes a computed zero as `0xffff` ([`udp_v6_send_skb`](https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/ipv6/udp.c#1297)).
+A zero in the quote was therefore written after the datagram left the daemon's socket, and the error is dropped like other malformed quotes, without a structured nonfatal.
 
 ICMPv6 counters count one sent unit per daemon-owned upstream Echo Request and
 one received unit per upstream Echo Reply or upstream ICMPv6 error translated
@@ -613,6 +619,8 @@ NAT66 startup is best effort across these pieces:
 - ICMP registration failure is nonfatal; NAT66 continues without ICMP Echo
   interception. The known transparent raw IPv6 bind `EADDRNOTAVAIL` failure is
   reported only when `uname.release` parses as Linux 5.11.14 or newer.
+- ICMP registration or RA task setup that finds the downstream interface gone (`ENODEV`, or a link lookup that returns no interface) is not reported, and NAT66 continues without that piece as for its other setup failures.
+  The downstream disappeared after the session found it, for example when tethering stopped just before NAT66 started.
 - Unattributable ICMP NFQUEUE packets are dropped and reported as nonfatal
   background state.
 - ICMP error-queue setup failure is reported, but Echo and UDP may continue

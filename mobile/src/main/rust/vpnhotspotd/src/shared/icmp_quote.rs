@@ -1,4 +1,3 @@
-use std::io;
 use std::net::{Ipv6Addr, SocketAddrV6};
 
 use etherparse::{
@@ -71,7 +70,7 @@ impl<'a> QuotedUdpPacket<'a> {
     pub fn parse(packet: &'a [u8]) -> Option<Self> {
         let parsed = ParsedIpv6Quote::parse(packet, IpNumber::UDP)?;
         let (udp, _) = UdpHeader::from_slice(parsed.upper_payload).ok()?;
-        if udp.length < UdpHeader::LEN_U16 {
+        if udp.length < UdpHeader::LEN_U16 || udp.checksum == 0 {
             return None;
         }
         let upper_payload_len = parsed
@@ -93,17 +92,7 @@ impl<'a> QuotedUdpPacket<'a> {
         })
     }
 
-    pub fn translate(
-        &self,
-        source: SocketAddrV6,
-        destination: SocketAddrV6,
-    ) -> io::Result<Vec<u8>> {
-        if self.checksum == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "missing udp checksum",
-            ));
-        }
+    pub fn translate(&self, source: SocketAddrV6, destination: SocketAddrV6) -> Vec<u8> {
         let mut sum = u32::from(!self.checksum);
         update_checksum_words(&mut sum, self.source.ip().octets(), source.ip().octets());
         update_checksum_words(
@@ -123,7 +112,7 @@ impl<'a> QuotedUdpPacket<'a> {
             .copy_from_slice(&destination.port().to_be_bytes());
         packet[self.upper_offset + 6..self.upper_offset + 8]
             .copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
-        Ok(packet)
+        packet
     }
 }
 
@@ -312,7 +301,7 @@ mod tests {
         let quote = QuotedUdpPacket::parse(&packet).unwrap();
         assert_eq!(quote.source, upstream);
         assert_eq!(quote.destination, destination);
-        let translated = quote.translate(client, destination).unwrap();
+        let translated = quote.translate(client, destination);
         assert_eq!(&translated[40..48], &packet[40..48]);
         assert_eq!(&translated[56..], &packet[56..]);
         let reparsed = QuotedUdpPacket::parse(&translated).unwrap();
@@ -363,6 +352,27 @@ mod tests {
             IpNumber::IPV6_DESTINATION_OPTIONS,
             &[IpNumber::UDP.0, 1, 0, 0, 0, 0, 0, 0],
         );
+        assert!(QuotedUdpPacket::parse(&packet).is_none());
+    }
+
+    #[test]
+    fn udp_quote_rejects_zero_checksum() {
+        let udp = UdpHeader {
+            source_port: 50000,
+            destination_port: 443,
+            length: UdpHeader::LEN_U16 + 8,
+            checksum: 0xffff,
+        };
+        let mut payload = udp.to_bytes().to_vec();
+        payload.extend_from_slice(&[7; 8]);
+        let mut packet = ipv6_packet(
+            "2001:db8:1::10".parse().unwrap(),
+            "2001:db8::1".parse().unwrap(),
+            IpNumber::UDP,
+            &payload,
+        );
+        assert!(QuotedUdpPacket::parse(&packet).is_some());
+        packet[Ipv6Header::LEN + 6..Ipv6Header::LEN + 8].fill(0);
         assert!(QuotedUdpPacket::parse(&packet).is_none());
     }
 }

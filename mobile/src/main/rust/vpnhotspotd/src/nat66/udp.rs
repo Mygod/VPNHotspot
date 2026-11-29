@@ -315,7 +315,7 @@ pub(super) fn spawn_loop(
                                         log_connection_error("setup", mac, client, destination, selection, &e);
                                         continue;
                                     }
-                                    Err(UpstreamConnectError::Connect(e)) if is_route_unreachable(&e) => {
+                                    Err(UpstreamConnectError::Connect(e)) if is_route_unreachable(&e) || e.raw_os_error() == Some(libc::EADDRNOTAVAIL) => {
                                         log_connection_error("connect", mac, client, destination, selection, &e);
                                         continue;
                                     }

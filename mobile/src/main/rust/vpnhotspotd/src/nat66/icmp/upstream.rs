@@ -282,27 +282,13 @@ async fn handle_upstream_udp_error(
         }
     };
     let source = downstream_icmp_error_source(*error.offender.ip(), context.gateway);
-    let quote = match probe.quote.translate(context.client, context.destination) {
-        Ok(quote) => quote,
-        Err(e) => {
-            report::io_with_details(
-                "nat66.icmp_udp_quote",
-                e,
-                [
-                    ("client", context.client.to_string()),
-                    ("destination", context.destination.to_string()),
-                ],
-            );
-            return;
-        }
-    };
     let packet = match build_icmp_error_packet(
         error.icmp_type,
         error.code,
         error.bytes5to8,
         source,
         *context.client.ip(),
-        &quote,
+        &probe.quote.translate(context.client, context.destination),
     ) {
         Ok(packet) => packet,
         Err(e) => {
