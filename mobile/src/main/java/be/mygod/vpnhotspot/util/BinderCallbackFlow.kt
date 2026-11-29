@@ -12,19 +12,22 @@ import kotlinx.coroutines.withContext
 
 /**
  * Scope handed to a [binderCallbackFlow] registration block for forwarding callback invocations
- * into the flow.
+ * into the flow. Once collection ends, [push] returns false and [finish] does nothing.
  */
-class BinderCallbackScope<T>(private val name: String, private val scope: ProducerScope<T>) {
-    fun push(event: T) = scope.trySend(event).onFailure {
-        scope.close(it ?: IllegalStateException("Flow buffer rejected $name"))
-    }.isSuccess
+class BinderCallbackScope<T>(private val name: String, @Volatile internal var scope: ProducerScope<T>?) {
+    fun push(event: T): Boolean {
+        val scope = scope ?: return false
+        return scope.trySend(event).onFailure {
+            scope.close(it ?: IllegalStateException("Flow buffer rejected $name"))
+        }.isSuccess
+    }
 
     fun finish(event: T) {
-        if (push(event)) scope.close()
+        if (push(event)) scope?.close()
     }
 
     fun finish() {
-        scope.close()
+        scope?.close()
     }
 }
 
@@ -37,8 +40,8 @@ class BinderCallbackScope<T>(private val name: String, private val scope: Produc
  * unregisters it. The unregister runs under [NonCancellable] when collection ends, so the callback is
  * always removed even on cancellation — which is what lets the service release its (possibly
  * late-collected) Binder GC root on the callback instead of holding it past the collector's lifetime.
- * The callback only ever references the channel, so the heavier collector graph stays collectable
- * independently.
+ * The callback drops its reference to the producer coroutine (and thereby the channel) when collection
+ * ends, so the heavier collector graph stays collectable independently.
  */
 fun <T> binderCallbackFlow(
     name: String,
@@ -50,6 +53,7 @@ fun <T> binderCallbackFlow(
         unregister = callbackScope.register()
         awaitClose()
     } finally {
+        callbackScope.scope = null
         withContext(NonCancellable) { unregister?.invoke() }
     }
 }.buffer(Channel.UNLIMITED)
