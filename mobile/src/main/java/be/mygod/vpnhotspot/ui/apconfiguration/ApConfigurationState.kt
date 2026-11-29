@@ -107,8 +107,12 @@ class ApConfigurationState(
         }
     private val ssidHexToggleable get() = if (p2pMode) !useFramework else Build.VERSION.SDK_INT >= 33
     private var hexSsid = false
+    /**
+     * [RepeaterService.securityType] persists WPA3 only as the API 36 PCC mode, so below API 36 neither backend can
+     * be given WPA3, even though an Android 15 AIDL v3 supplicant could carry SAE.
+     */
     private val p2pWpa3Supported get() =
-        if (useFramework) Build.VERSION.SDK_INT >= 36 else supplicantCapability?.aidlV3 == true
+        Build.VERSION.SDK_INT >= 36 && (useFramework || supplicantCapability?.aidlV3 == true)
     val securityEntries get() = when {
         p2pMode && p2pWpa3Supported -> buildList {
             add(SecurityOption(R.string.wifi_security_wpa2_personal, SoftApConfiguration.SECURITY_TYPE_WPA2_PSK))
@@ -217,11 +221,11 @@ class ApConfigurationState(
     val selectedSecurityType get() =
         if (p2pMode && !p2pWpa3Supported) SoftApConfiguration.SECURITY_TYPE_WPA2_PSK else securityType
 
-    fun copyError(context: Context) = generateConfigError(context, requirePassword = false, checkChannels = false)
+    fun copyError(context: Context) = generateConfigError(context, requirePassword = false, checkSupport = false)
     fun saveError(context: Context) = if (readOnly) null else generateConfigError(
         context,
         requirePassword = true,
-        checkChannels = true,
+        checkSupport = true,
     )
     fun canSave(context: Context) = !readOnly && saveError(context) == null
     fun possiblyInvalid(context: Context) = canSave(context) && Build.VERSION.SDK_INT >= 34 && !p2pMode && try {
@@ -231,8 +235,12 @@ class ApConfigurationState(
         false
     }
 
-    private fun generateConfigError(context: Context, requirePassword: Boolean, checkChannels: Boolean): String? {
+    private fun generateConfigError(context: Context, requirePassword: Boolean, checkSupport: Boolean): String? {
         ssidError(ssid, hexSsid, context)?.let { return it }
+        // below API 36 generateConfig keeps the repeater security type as loaded, which a pasted config can change
+        if (checkSupport && p2pMode && securityEntries.none {
+            it.value == if (Build.VERSION.SDK_INT >= 36) selectedSecurityType else securityType
+        }) return context.getString(R.string.repeater_security_unsupported)
         if (requirePassword) passwordError(password, context)?.let { return it }
         validateOptionalLong(timeout) {
             if (!p2pMode && Build.VERSION.SDK_INT >= 30) {
@@ -240,10 +248,10 @@ class ApConfigurationState(
             }
         }?.let { return it }
         // primaryChannel is restored from every option, so it can hold one the current backend does not offer
-        if (checkChannels && p2pMode && primaryChannel !in channelEntries()) {
+        if (checkSupport && p2pMode && primaryChannel !in channelEntries()) {
             return context.getString(R.string.repeater_channel_unsupported, primaryChannel.label(context))
         }
-        if (checkChannels && !p2pMode && Build.VERSION.SDK_INT >= 30) try {
+        if (checkSupport && !p2pMode && Build.VERSION.SDK_INT >= 30) try {
             SoftApConfigurationCompat.testPlatformValidity(generateChannels())
         } catch (e: Exception) {
             return e.readableMessage
