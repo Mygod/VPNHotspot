@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -615,13 +616,55 @@ class RepeaterService : Service(), CoroutineScope {
         if (Build.VERSION.SDK_INT >= 33) setVendorElements(channel)
         val ssid = networkName
         val psk = passphrase
+        /**
+         * Our group owner once it is found ready for routing, checked from the start and again on every signal that may
+         * mean it got there: Android reports a group formed with us as its owner and, on API 30+, Tethering serves its
+         * interface as local-only.
+         *
+         * On API 30+ AOSP's own P2P hands a group owner's interface to Tethering, which assigns its address and runs
+         * DHCP, and reports the group created only once Tethering lists that interface as local-only, so the tether
+         * states are the signal; their first emission covers a group already up.
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-11.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#868
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-11.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2434
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-11.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2471
+         * https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#5016
+         * https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#5062
+         *
+         * API 29 Tethering never serves P2P: it tracks only Wi-Fi, USB and Bluetooth interfaces, and only the soft AP
+         * broadcast makes one local-only. P2P instead configures the group owner's address and DHCP itself before
+         * entering GroupCreatedState, which marks the group formed, so a formed group is ready. Entering that state
+         * broadcasts this device turning connected, and P2P answers our requests only once the entry is done, so this
+         * broadcast signals every group formed, including a persistent group wpa_supplicant started, whose connection
+         * change is broadcast only once a client joins; connection changes are watched as well. Neither broadcast is
+         * sticky, hence the check right after registering.
+         * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/services/core/java/com/android/server/connectivity/Tethering.java#284
+         * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/services/core/java/com/android/server/connectivity/Tethering.java#355
+         * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/services/core/java/com/android/server/connectivity/Tethering.java#847
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2364
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#3019
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2565
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2561
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#3677
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#1046
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#1974
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2571
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#2982
+         * https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/p2p/WifiP2pServiceImpl.java#3002
+         */
         val ready = async(start = CoroutineStart.UNDISPATCHED) {
-            TetherStates.flow.mapNotNull { states ->
+            (if (Build.VERSION.SDK_INT >= 30) {
+                TetherStates.flow.map { it.localOnly }
+            } else callbackFlow<Set<String>?> {    // null: Tethering has no say
+                val receiver = broadcastReceiver { _, _ -> trySend(null) }
+                registerReceiver(receiver, intentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION,
+                    WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION))
+                trySend(null)
+                awaitClose { ensureReceiverUnregistered(receiver) }
+            }.conflate()).mapNotNull { localOnly ->
                 val info = p2pManager.requestConnectionInfo(channel)
-                val group = p2pManager.requestGroupInfo(channel)
-                group?.takeIf {
+                p2pManager.requestGroupInfo(channel)?.takeIf {
                     info?.groupFormed == true && info.isGroupOwner && it.isGroupOwner &&
-                            states.localOnly.contains(it.`interface`)
+                            (localOnly == null || localOnly.contains(it.`interface`))
                 }
             }.first()
         }
