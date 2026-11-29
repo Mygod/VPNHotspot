@@ -239,6 +239,10 @@ class ApConfigurationState(
                 SoftApConfigurationCompat.testPlatformTimeoutValidity(it)
             }
         }?.let { return it }
+        // primaryChannel is restored from every option, so it can hold one the current backend does not offer
+        if (checkChannels && p2pMode && primaryChannel !in channelEntries()) {
+            return context.getString(R.string.repeater_channel_unsupported, primaryChannel.label(context))
+        }
         if (checkChannels && !p2pMode && Build.VERSION.SDK_INT >= 30) try {
             SoftApConfigurationCompat.testPlatformValidity(generateChannels())
         } catch (e: Exception) {
