@@ -4,6 +4,7 @@ import android.hardware.wifi.common.OuiKeyedData
 import android.hardware.wifi.supplicant.IfaceType
 import android.hardware.wifi.supplicant.KeyMgmtMask
 import android.hardware.wifi.supplicant.P2pAddGroupConfigurationParams
+import android.hardware.wifi.supplicant.SupplicantStatusCode
 import android.net.MacAddress
 import android.net.wifi.ScanResult
 import android.net.wifi.p2p.WifiP2pManager
@@ -133,27 +134,31 @@ object RepeaterCommands {
             }
             try {
                 if (aidl == null) return SupplicantP2pIface.addGroup(ssid, passphrase, frequency, randomizeMac)
-                val p2pIface = aidl.listInterfaces().firstOrNull { it.type == IfaceType.P2P }?.let {
-                    aidl.getP2pInterface(it.name)
+                val p2pIface = aidlCall("listInterfaces") {
+                    aidl.listInterfaces()
+                }.firstOrNull { it.type == IfaceType.P2P }?.let {
+                    aidlCall("getP2pInterface(${it.name})") { aidl.getP2pInterface(it.name) }
                 } ?: throw SupplicantP2pIface.P2pInterfaceUnavailableException()
                 val macRandomizationResult = try { // best-effort, matching Framework mode's MAC randomization behaviour
-                    p2pIface.setMacRandomization(randomizeMac)
+                    aidlCall("setMacRandomization") { p2pIface.setMacRandomization(randomizeMac) }
                     MacRandomizationResult.Applied()
                 } catch (e: Exception) {
                     MacRandomizationResult.Failure(ParcelableThrowable(e))
                 }
                 try {
-                    if (p2pIface.interfaceVersion < 3) @Suppress("DEPRECATION") {
+                    if (p2pIface.interfaceVersion < 3) aidlCall("addGroupWithConfig") @Suppress("DEPRECATION") {
                         p2pIface.addGroupWithConfig(ssid, passphrase, true, frequency, ByteArray(6), false)
-                    } else p2pIface.addGroupWithConfigurationParams(P2pAddGroupConfigurationParams().also {
-                        it.ssid = ssid
-                        it.passphrase = passphrase
-                        it.isPersistent = true
-                        it.frequencyMHzOrBand = frequency
-                        it.goInterfaceAddress = ByteArray(6)
-                        it.keyMgmtMask = keyMgmtMask
-                        if (vendorData.isNotEmpty()) it.vendorData = vendorData
-                    })
+                    } else aidlCall("addGroupWithConfigurationParams") {
+                        p2pIface.addGroupWithConfigurationParams(P2pAddGroupConfigurationParams().also {
+                            it.ssid = ssid
+                            it.passphrase = passphrase
+                            it.isPersistent = true
+                            it.frequencyMHzOrBand = frequency
+                            it.goInterfaceAddress = ByteArray(6)
+                            it.keyMgmtMask = keyMgmtMask
+                            if (vendorData.isNotEmpty()) it.vendorData = vendorData
+                        })
+                    }
                     return macRandomizationResult
                 } catch (e: Throwable) {
                     (macRandomizationResult as? MacRandomizationResult.Failure)?.error?.unwrap()?.let {
@@ -165,6 +170,43 @@ object RepeaterCommands {
                 throw AddGroupException(capability.label, frequency, keyMgmtMask, randomizeMac, e)
             }
         }
+    }
+
+    /**
+     * wpa_supplicant's AIDL HAL reports many failed statuses, a failed group addition included, as a service-specific
+     * error without a message, which would leave the user an empty one, so this names the operation and the status
+     * instead. The status code is kept for classification, and the original exception as the cause.
+     *
+     * https://android.googlesource.com/platform/external/wpa_supplicant_8/+/refs/tags/android-13.0.0_r1/wpa_supplicant/aidl/p2p_iface.cpp#1918
+     * https://android.googlesource.com/platform/external/wpa_supplicant_8/+/refs/tags/android-13.0.0_r1/wpa_supplicant/aidl/misc_utils.h#68
+     * https://android.googlesource.com/platform/external/wpa_supplicant_8/+/refs/tags/android-17.0.0_r1/wpa_supplicant/aidl/misc_utils.h#77
+     * https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-13.0.0_r1/libs/binder/Status.cpp#46
+     * https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-13.0.0_r1/libs/binder/Status.cpp#201
+     * https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-13.0.0_r1/core/java/android/os/Parcel.java#2919
+     * https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-13.0.0_r1/core/java/android/os/Parcel.java#3025
+     */
+    private inline fun <T> aidlCall(operation: String, block: () -> T) = try {
+        block()
+    } catch (e: ServiceSpecificException) {
+        val status = when (e.errorCode) {
+            SupplicantStatusCode.FAILURE_UNKNOWN -> "FAILURE_UNKNOWN"
+            SupplicantStatusCode.FAILURE_ARGS_INVALID -> "FAILURE_ARGS_INVALID"
+            SupplicantStatusCode.FAILURE_IFACE_INVALID -> "FAILURE_IFACE_INVALID"
+            SupplicantStatusCode.FAILURE_IFACE_UNKNOWN -> "FAILURE_IFACE_UNKNOWN"
+            SupplicantStatusCode.FAILURE_IFACE_EXISTS -> "FAILURE_IFACE_EXISTS"
+            SupplicantStatusCode.FAILURE_IFACE_DISABLED -> "FAILURE_IFACE_DISABLED"
+            SupplicantStatusCode.FAILURE_IFACE_NOT_DISCONNECTED -> "FAILURE_IFACE_NOT_DISCONNECTED"
+            SupplicantStatusCode.FAILURE_NETWORK_INVALID -> "FAILURE_NETWORK_INVALID"
+            SupplicantStatusCode.FAILURE_NETWORK_UNKNOWN -> "FAILURE_NETWORK_UNKNOWN"
+            SupplicantStatusCode.FAILURE_UNSUPPORTED -> "FAILURE_UNSUPPORTED"
+            SupplicantStatusCode.FAILURE_ONGOING_REQUEST -> "FAILURE_ONGOING_REQUEST"
+            SupplicantStatusCode.FAILURE_DATA_NOT_AVAILABLE -> "FAILURE_DATA_NOT_AVAILABLE"
+            SupplicantStatusCode.FAILURE_RTT_CONTROLLER_INVALID -> "FAILURE_RTT_CONTROLLER_INVALID"
+            SupplicantStatusCode.FAILURE_OP_NOT_AVAILABLE -> "FAILURE_OP_NOT_AVAILABLE"
+            else -> e.errorCode.toString()
+        }
+        throw ServiceSpecificException(e.errorCode, "P2P supplicant AIDL $operation failed: $status" +
+                if (e.message.isNullOrEmpty()) "" else " (${e.message})").apply { initCause(e) }
     }
 
     private var channel: WifiP2pManager.Channel? = null
