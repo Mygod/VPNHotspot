@@ -526,6 +526,8 @@ proxied. Atomic fragments continue through the ordinary Echo path.
 If the selected network reports host- or network-unreachable during the
 upstream Echo send, the daemon logs the route loss, removes the Echo allocation,
 and drops the intercepted request without emitting a structured nonfatal.
+Creating a network's Echo upstream socket binds it with `android_setsocknetwork`, so it can hit the same `ENONET` setup loss as [Network Selection](#network-selection) describes.
+The daemon then logs the loss with the client, destination, and network, removes the Echo allocation, and drops the intercepted request without emitting a structured nonfatal.
 
 Echo upstream sockets are per Android network and shared with UDP ICMP error
 translation. They stay alive while that network has Echo allocations or UDP

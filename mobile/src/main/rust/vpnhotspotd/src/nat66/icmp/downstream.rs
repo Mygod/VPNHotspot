@@ -12,6 +12,7 @@ use super::state::EchoState;
 use super::IcmpSession;
 use crate::report;
 use crate::socket::is_route_unreachable;
+use crate::upstream::is_selected_network_missing;
 use vpnhotspotd::shared::icmp_nat::{
     classify_nat66_destination, nat66_hop_limit, EchoAllocation, Nat66Destination, Nat66HopLimit,
     ICMPV6_PACKET_TOO_BIG, ICMPV6_TIME_EXCEEDED,
@@ -421,6 +422,16 @@ async fn handle_downstream_echo(
         },
     ) {
         Ok(allocation) => allocation,
+        Err(e) if is_selected_network_missing(&e) => {
+            report::stdout!(
+                "icmp echo upstream setup failed: client={} destination={} network={}: {}",
+                packet.source,
+                packet.destination,
+                network,
+                e
+            );
+            return;
+        }
         Err(e) => {
             report::io("nat66.icmp_echo_map", e);
             return;
