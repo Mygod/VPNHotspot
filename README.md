@@ -204,11 +204,10 @@ Other:
 * (since API 31) Relevant netd APEX classes used here, including `android.net.INetd*`,
   may be jarjar-relocated under the optional prefixes
   `android.net.connectivity` or `com.android.connectivity`.
-* The repeater assumes `WIFI_P2P_CONNECTION_CHANGED_ACTION` reports a removed group (`groupFormed` false) once
-  `WifiP2pManager.removeGroup` has completed, and waits for it before a restart may create or adopt a group; Wi-Fi
-  P2P becoming unavailable does not end that wait, as AOSP still removes the group, with that broadcast, first.
-  On API 30..32 AOSP sends that broadcast only to `NETWORK_SETTINGS` holders while Location is off, so there the
-  wait also polls `requestConnectionInfo` once a second, whatever Location does, until no group is formed.
+* The repeater assumes `WIFI_P2P_CONNECTION_CHANGED_ACTION` reports a removed group (`groupFormed` false) once `WifiP2pManager.removeGroup` has completed.
+  Only after `removeGroup` reports success does the repeater wait for that broadcast before a restart may create or adopt a group: it skips the wait on `BUSY`, which it takes to mean the group is already going away, and losing the `WifiP2pManager.Channel` abandons the wait.
+  Wi-Fi P2P becoming unavailable does not end that wait, as AOSP still removes the group, with that broadcast, first.
+  On API 30..32 AOSP sends that broadcast only to `NETWORK_SETTINGS` holders while Location is off, so there the wait also polls `requestConnectionInfo` once a second, whatever Location does, until no group is formed.
 * Each local-only hotspot request uses a `WifiManager` of its own, from a new `createAttributionContext` (API 30+)
   or `createConfigurationContext` (API 29) context. This assumes, as AOSP does (see
   `WifiApManager.newLocalOnlyHotspotManager`), that `getSystemService` caches managers per `ContextImpl` and that
