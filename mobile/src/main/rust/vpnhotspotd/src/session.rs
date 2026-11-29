@@ -1,23 +1,36 @@
+use std::future::pending;
 use std::io;
 use std::sync::Arc;
 
 use rtnetlink::MulticastGroup;
+use tokio::select;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{dns, downstream, nat66, netlink, routing};
+use crate::{dns, downstream, nat66, netlink, report, routing};
 use vpnhotspotd::shared::downstream::DownstreamIpv4;
 use vpnhotspotd::shared::model::{
     has_client_scoped_ipv6_nat_demand, should_disable_uncommitted_ipv6_nat, Ipv6NatPorts,
     SessionConfig, SessionPorts,
 };
-use vpnhotspotd::shared::protocol::IoResultReportExt;
+use vpnhotspotd::shared::nat66_counter::Nat66Counters;
+use vpnhotspotd::shared::protocol::{daemon_io_error_report_with_details, IoResultReportExt};
+
+/// What [`Session::next_event`] woke for.
+pub(crate) enum SessionEvent {
+    LocalIpv6Changed(io::Result<()>),
+    ListenerClosed,
+}
 
 pub(crate) struct Session {
     call_id: u64,
     config: Arc<Mutex<SessionConfig>>,
     dns: dns::Runtime,
     nat66: Option<nat66::Runtime>,
+    /// Counter store of a NAT66 runtime that releasing its last listener stopped. The next
+    /// traffic counter read returns its final counters once and drops it, as removed per-MAC
+    /// sources are retired, because that asynchronous stop has no preceding app counter read.
+    retired_nat66_counters: Option<Nat66Counters>,
     nat66_resources: nat66::ProcessResources,
     routing: routing::Runtime,
     downstream_ipv4: DownstreamIpv4,
@@ -37,7 +50,7 @@ impl Session {
                 .with_report_context("session.downstream_ipv4.events")?;
         let mut routing_netlink = netlink::RequestConnection::new()
             .with_report_context("session.downstream_ipv4.netlink")?;
-        let downstream_ipv4 = downstream::wait_ipv4(
+        let (downstream_index, downstream_ipv4) = downstream::wait_ipv4(
             &mut routing_netlink,
             &mut downstream_events,
             &config.downstream,
@@ -76,6 +89,7 @@ impl Session {
             call_id,
             &config,
             downstream_ipv4,
+            downstream_index,
             candidate_ports,
             routing_netlink,
         )
@@ -104,6 +118,7 @@ impl Session {
             config: shared,
             dns,
             nat66,
+            retired_nat66_counters: None,
             nat66_resources,
             routing,
             downstream_ipv4,
@@ -199,10 +214,24 @@ impl Session {
         Ok(())
     }
 
-    /// Waits for a phone IPv6 address notification. Cancel-safe; the session owner applies it with
-    /// [`Self::refresh_local_ipv6`] once the wait has won its race against commands.
-    pub(crate) async fn local_ipv6_changed(&mut self) -> io::Result<()> {
-        self.routing.local_ipv6_changed().await
+    /// Waits for a phone IPv6 address notification or a closed listener. Every wait is cancel-safe,
+    /// a netlink event receive or a `Notify`, so the session owner races this against its commands
+    /// and applies the event once the wait has won, with [`Self::refresh_local_ipv6`] or
+    /// [`Self::release_closed_listeners`]. Each wait borrows only the field it needs, so all of them
+    /// can be pending at once.
+    pub(crate) async fn next_event(&mut self) -> SessionEvent {
+        let dns = &self.dns;
+        let nat66 = self.nat66.as_ref();
+        select! {
+            changed = self.routing.local_ipv6_changed() => SessionEvent::LocalIpv6Changed(changed),
+            _ = dns.listener_closed() => SessionEvent::ListenerClosed,
+            _ = async {
+                match nat66 {
+                    Some(nat66) => nat66.listener_closed().await,
+                    None => pending().await,
+                }
+            } => SessionEvent::ListenerClosed,
+        }
     }
 
     pub(crate) async fn refresh_local_ipv6(&mut self, changed: io::Result<()>) {
@@ -210,16 +239,93 @@ impl Session {
         self.routing.refresh_local_ipv6(&config, changed).await;
     }
 
+    /// Withdraws routing for DNS and NAT66 listeners whose loop ended on a terminal error,
+    /// reconciling an unchanged config snapshot against the remaining listeners like a replacement
+    /// that commits fewer ports. The config lock is not held across routing, because nothing is
+    /// published unless NAT66 is disabled, and that is published only after routing commits. The
+    /// next replacement starts a new listener for the affected MAC. If no NAT66 listener remains
+    /// committed, NAT66 is disabled for the session as `replace_config` disables it, which also
+    /// stops its router advertisements.
+    pub(crate) async fn release_closed_listeners(&mut self) {
+        let dns_released = self.dns.release_closed_listeners();
+        let nat66_released = self
+            .nat66
+            .as_mut()
+            .is_some_and(|nat66| nat66.release_closed_listeners());
+        if !dns_released && !nat66_released {
+            return;
+        }
+        let snapshot = self.config.lock().await.clone();
+        let result: io::Result<()> = async {
+            let candidate_ports = SessionPorts {
+                dns: self.dns.ports(),
+                ipv6_nat: candidate_ipv6_nat_ports(&snapshot, self.nat66.as_ref()),
+            };
+            let committed_ports = self
+                .routing
+                .replace(&snapshot, &snapshot, self.downstream_ipv4, candidate_ports)
+                .await?;
+            self.dns.retain_ports(&committed_ports.dns);
+            if snapshot.ipv6_nat.is_none() || has_client_scoped_ipv6_nat_demand(&snapshot) {
+                if let Some(nat66) = self.nat66.as_mut() {
+                    nat66.retain_ports(committed_ports.ipv6_nat.as_ref());
+                }
+            }
+            if self.nat66.is_none()
+                || !should_disable_uncommitted_ipv6_nat(&snapshot, &committed_ports)
+            {
+                return Ok(());
+            }
+            let mut config = snapshot.clone();
+            config.ipv6_nat = None;
+            let ports = SessionPorts {
+                dns: self.dns.ports(),
+                ipv6_nat: None,
+            };
+            let committed_ports = self
+                .routing
+                .replace(&snapshot, &config, self.downstream_ipv4, ports)
+                .await?;
+            self.dns.retain_ports(&committed_ports.dns);
+            self.config.lock().await.ipv6_nat = None;
+            if let Some(nat66) = self.nat66.take() {
+                self.retired_nat66_counters = Some(nat66.counter_store());
+                nat66
+                    .stop(self.routing.request_connection(), &snapshot, true)
+                    .await;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            report::report_for(
+                Some(self.call_id),
+                daemon_io_error_report_with_details(
+                    "session.release_listener",
+                    e,
+                    [("downstream", snapshot.downstream.clone())],
+                ),
+            );
+        }
+    }
+
     pub(crate) async fn config_snapshot(&self) -> SessionConfig {
         self.config.lock().await.clone()
     }
 
     pub(crate) async fn traffic_counters(
-        &self,
+        &mut self,
     ) -> Vec<vpnhotspotd::shared::proto::daemon::TrafficCounter> {
         let mut counters = self.dns.counters().await;
         if let Some(nat66) = self.nat66.as_ref() {
             counters.extend(nat66.traffic_counters().await);
+        }
+        if let Some(retired) = self.retired_nat66_counters.take() {
+            let downstream = self.config.lock().await.downstream.clone();
+            match retired.counters(&downstream, []) {
+                Ok(retired) => counters.extend(retired),
+                Err(e) => report::io("nat66.counter", e),
+            }
         }
         counters
     }

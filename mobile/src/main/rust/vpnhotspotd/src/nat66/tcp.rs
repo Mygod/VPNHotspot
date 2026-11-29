@@ -3,6 +3,7 @@ use std::net::{SocketAddr, SocketAddrV6, TcpListener};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use socket2::SockRef;
 use tokio::io::{copy, AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -12,25 +13,33 @@ use tokio::sync::Mutex;
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
+use super::tproxy;
 use crate::dns::{self, DNS_PORT};
 use crate::report;
 use crate::socket::{is_connection_closed, is_route_unreachable};
 use crate::upstream::{connect_tcp, is_selected_network_missing, UpstreamConnectError};
+use vpnhotspotd::shared::listener_error::AcceptError;
 use vpnhotspotd::shared::model::{
     mac_string, select_upstream_network, SelectedNetwork, SessionConfig,
 };
 use vpnhotspotd::shared::nat66_counter::{Nat66CounterSource, Nat66Counters};
 use vpnhotspotd::shared::protocol::IoErrorReportExt;
 
-pub(crate) fn spawn_loop(
+pub(super) fn spawn_loop(
+    runtime: &super::Runtime,
     listener: TcpListener,
-    config: Arc<Mutex<SessionConfig>>,
+    port: u16,
+    downstream: String,
     stop: CancellationToken,
-    counters: Nat66Counters,
-    dns: dns::CounterSink,
     mac: [u8; 6],
 ) -> io::Result<()> {
+    let created = Instant::now();
+    let created_cookie = tproxy::socket_cookie(&listener);
     let listener = TokioTcpListener::from_std(listener)?;
+    let config = runtime.shared.clone();
+    let counters = runtime.counters.clone();
+    let dns = runtime.dns.clone();
+    let closed = runtime.listener_closed.clone();
     spawn(async move {
         loop {
             select! {
@@ -64,7 +73,42 @@ pub(crate) fn spawn_loop(
                                 }
                             });
                         }
-                        Err(e) => report::io("nat66.tcp_accept", e),
+                        Err(e) => {
+                            if stop.is_cancelled() {
+                                break;
+                            }
+                            let class = AcceptError::classify(&e);
+                            if class == AcceptError::Transient {
+                                continue;
+                            }
+                            let mut details = vec![
+                                ("downstream", downstream.clone()),
+                                ("mac", mac_string(&mac)),
+                                ("port", port.to_string()),
+                            ];
+                            let listening = SockRef::from(&listener).is_listener();
+                            let terminal = class.ends_loop(&listening);
+                            if terminal {
+                                details.extend(tproxy::listener_state_details(
+                                    &listener,
+                                    listening,
+                                    created,
+                                    &created_cookie,
+                                ));
+                            } else if class == AcceptError::NotListening {
+                                details.push(("so_acceptconn", true.to_string()));
+                            }
+                            report::io_with_details("nat66.tcp_accept", e, details);
+                            if terminal {
+                                // A cancelled token still held by the client runtime tells the
+                                // session owner this listener is done, so it drops the runtime
+                                // and withdraws the TPROXY rule. Accepted connections end with
+                                // it, as when the client loses TCP capability.
+                                stop.cancel();
+                                closed.notify_one();
+                                break;
+                            }
+                        }
                     }
                 }
             }

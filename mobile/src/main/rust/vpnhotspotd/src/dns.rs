@@ -11,19 +11,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest, Ready};
 use tokio::net::{
     TcpListener as TokioTcpListener, TcpStream as TokioTcpStream, UdpSocket as TokioUdpSocket,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
+use crate::client_listener::{
+    needs_start, report_start_error, ClientListenerRuntime, ClientRuntime,
+};
 use crate::report;
 use crate::socket::{
     is_connection_closed, is_route_unreachable, is_udp_reply_unreachable, set_nonblocking,
 };
 use vpnhotspotd::shared::dns_counter::DnsCounters;
 use vpnhotspotd::shared::dns_wire;
+use vpnhotspotd::shared::listener_error::{is_persistent_receive_error, AcceptError};
 use vpnhotspotd::shared::model::{mac_string, ClientDnsPorts, Network, SessionConfig};
 use vpnhotspotd::shared::proto::daemon;
-use vpnhotspotd::shared::protocol::daemon_io_error_report_with_details;
 
 pub(crate) const DNS_PORT: u16 = 53;
 // android/multinetwork.h: ResNsendFlags::ANDROID_RESOLV_NO_RETRY.
@@ -39,16 +42,9 @@ pub(crate) struct Runtime {
     stop: CancellationToken,
     clients: HashMap<[u8; 6], ClientRuntime>,
     counters: DnsCounters,
-}
-
-struct ClientRuntime {
-    tcp: Option<ClientListenerRuntime>,
-    udp: Option<ClientListenerRuntime>,
-}
-
-struct ClientListenerRuntime {
-    port: u16,
-    stop: CancellationToken,
+    /// Woken by a TCP or UDP listener loop that cancelled its own listener token after a terminal
+    /// error; the session owner then releases every listener runtime whose token is cancelled.
+    listener_closed: Arc<Notify>,
 }
 
 struct DnsCounterContext {
@@ -81,6 +77,7 @@ impl Runtime {
             stop,
             clients: HashMap::new(),
             counters: DnsCounters::default(),
+            listener_closed: Arc::new(Notify::new()),
         };
         runtime.replace_clients(initial_config);
         runtime
@@ -102,14 +99,9 @@ impl Runtime {
             }
         });
         for mac in next_macs {
-            let needs_tcp = self
-                .clients
-                .get(&mac)
-                .is_none_or(|client| client.tcp.is_none());
-            let needs_udp = self
-                .clients
-                .get(&mac)
-                .is_none_or(|client| client.udp.is_none());
+            let client = self.clients.get(&mac);
+            let needs_tcp = needs_start(client.and_then(|client| client.tcp.as_ref()));
+            let needs_udp = needs_start(client.and_then(|client| client.udp.as_ref()));
             let tcp = if needs_tcp { self.start_tcp(mac) } else { None };
             let udp = if needs_udp { self.start_udp(mac) } else { None };
             let client = self.clients.entry(mac).or_insert(ClientRuntime {
@@ -128,7 +120,11 @@ impl Runtime {
     pub(crate) fn ports(&self) -> Vec<ClientDnsPorts> {
         self.clients
             .iter()
-            .filter_map(|(mac, client)| client.ports(*mac))
+            .filter_map(|(&mac, client)| {
+                client
+                    .ports()
+                    .map(|(tcp, udp)| ClientDnsPorts { mac, tcp, udp })
+            })
             .collect()
     }
 
@@ -152,6 +148,21 @@ impl Runtime {
                 false
             }
         });
+    }
+
+    pub(crate) async fn listener_closed(&self) {
+        self.listener_closed.notified().await;
+    }
+
+    /// Applies `ClientRuntime::release_closed` to every client. Returns whether any listener was
+    /// released.
+    pub(crate) fn release_closed_listeners(&mut self) -> bool {
+        let mut released = false;
+        self.clients.retain(|_, client| {
+            released |= client.release_closed();
+            client.tcp.is_some() || client.udp.is_some()
+        });
+        released
     }
 
     pub(crate) fn counter_sink(&self) -> CounterSink {
@@ -180,6 +191,7 @@ impl Runtime {
                 self.config.clone(),
                 stop.clone(),
                 self.counters.clone(),
+                self.listener_closed.clone(),
                 mac,
             )?;
             Ok(port)
@@ -187,7 +199,14 @@ impl Runtime {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),
             Err(e) => {
                 stop.cancel();
-                report_start_error(self.call_id, "dns.tcp_start", e, &self.downstream, mac);
+                report_start_error(
+                    self.call_id,
+                    "dns.tcp_start",
+                    e,
+                    &self.downstream,
+                    Ipv4Addr::UNSPECIFIED.into(),
+                    mac,
+                );
                 None
             }
         }
@@ -202,6 +221,7 @@ impl Runtime {
                 self.config.clone(),
                 stop.clone(),
                 self.counters.clone(),
+                self.listener_closed.clone(),
                 mac,
             )?;
             Ok(port)
@@ -209,53 +229,18 @@ impl Runtime {
             Ok(port) => Some(ClientListenerRuntime { port, stop }),
             Err(e) => {
                 stop.cancel();
-                report_start_error(self.call_id, "dns.udp_start", e, &self.downstream, mac);
+                report_start_error(
+                    self.call_id,
+                    "dns.udp_start",
+                    e,
+                    &self.downstream,
+                    Ipv4Addr::UNSPECIFIED.into(),
+                    mac,
+                );
                 None
             }
         }
     }
-}
-
-impl ClientRuntime {
-    fn ports(&self, mac: [u8; 6]) -> Option<ClientDnsPorts> {
-        let tcp = self.tcp.as_ref().map(|runtime| runtime.port);
-        let udp = self.udp.as_ref().map(|runtime| runtime.port);
-        if tcp.is_some() || udp.is_some() {
-            Some(ClientDnsPorts { mac, tcp, udp })
-        } else {
-            None
-        }
-    }
-
-    fn cancel(&self) {
-        if let Some(runtime) = self.tcp.as_ref() {
-            runtime.stop.cancel();
-        }
-        if let Some(runtime) = self.udp.as_ref() {
-            runtime.stop.cancel();
-        }
-    }
-}
-
-fn report_start_error(
-    call_id: u64,
-    context: &str,
-    error: io::Error,
-    downstream: &str,
-    mac: [u8; 6],
-) {
-    report::report_for(
-        Some(call_id),
-        daemon_io_error_report_with_details(
-            context,
-            error,
-            [
-                ("downstream", downstream.to_owned()),
-                ("bind_address", Ipv4Addr::UNSPECIFIED.to_string()),
-                ("mac", mac_string(&mac)),
-            ],
-        ),
-    );
 }
 
 struct ResolverQuery {
@@ -325,6 +310,7 @@ fn spawn_tcp_loop(
     config: Arc<Mutex<SessionConfig>>,
     stop: CancellationToken,
     counters: DnsCounters,
+    closed: Arc<Notify>,
     mac: [u8; 6],
 ) -> io::Result<()> {
     let listener = TokioTcpListener::from_std(listener)?;
@@ -361,19 +347,31 @@ fn spawn_tcp_loop(
                         if stop.is_cancelled() {
                             break;
                         }
-                        let terminal = e.kind() == io::ErrorKind::InvalidInput;
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                        ) {
+                        let class = AcceptError::classify(&e);
+                        if class == AcceptError::Transient {
                             continue;
                         }
+                        let listening = SockRef::from(&listener).is_listener();
+                        let terminal = class.ends_loop(&listening);
                         report::io_with_details(
                             "dns.tcp_accept",
                             e,
-                            [("mac", mac_string(&mac))],
+                            [
+                                ("mac", mac_string(&mac)),
+                                (
+                                    "so_acceptconn",
+                                    match listening {
+                                        Ok(listening) => listening.to_string(),
+                                        Err(e) => format!("unavailable: {e}"),
+                                    },
+                                ),
+                            ],
                         );
                         if terminal {
+                            // The cancelled token tells the session owner to release this
+                            // listener and withdraw its redirect and direct-port guard.
+                            stop.cancel();
+                            closed.notify_one();
                             break;
                         }
                     }
@@ -444,6 +442,7 @@ fn spawn_udp_loop(
     config: Arc<Mutex<SessionConfig>>,
     stop: CancellationToken,
     counters: DnsCounters,
+    closed: Arc<Notify>,
     mac: [u8; 6],
 ) -> io::Result<()> {
     let socket = Arc::new(TokioUdpSocket::from_std(socket)?);
@@ -493,7 +492,15 @@ fn spawn_udp_loop(
                             }
                         });
                     },
-                    Err(e) => report::io("dns.udp_recv", e),
+                    Err(e) => {
+                        let terminal = is_persistent_receive_error(&e);
+                        report::io_with_details("dns.udp_recv", e, [("mac", mac_string(&mac))]);
+                        if terminal {
+                            stop.cancel();
+                            closed.notify_one();
+                            break;
+                        }
+                    }
                 }
             };
         }

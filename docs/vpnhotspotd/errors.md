@@ -110,14 +110,60 @@ Unexpected background failures should become structured nonfatal reports.
 
 ## Cancellation
 
-Cancellation is not an error by itself. If a call is cancelled and the failing
-operation returns `Interrupted`, the call task should finish without sending a
-terminal error. Background tasks tied to a stop token should exit quietly when
-that token is cancelled. DNS TCP accept also re-checks its stop token before
-reporting accept errors and retries transient active-listener errors.
+Cancellation is not an error by itself.
+If a call is cancelled and the failing operation returns `Interrupted`, the call task should finish without sending a terminal error.
+Background tasks tied to a stop token should exit quietly when that token is cancelled.
+The DNS and NAT66 TCP accept loops also re-check their stop token before reporting accept errors and retry transient active-listener errors.
 
 If cancellation exposes an unexpected cleanup or channel failure, report that
 failure only when it affects daemon-owned state or indicates a broken invariant.
+
+## TCP Accept Loops
+
+Tokio clears socket readiness only when an operation returns `WouldBlock`.
+A listener stays readable while a connection is queued, and a closed socket keeps polling `EPOLLHUP`, which Tokio reports as readable.
+An error that leaves the queued connection in place therefore repeats at once, and retrying it spins one core.
+The DNS and NAT66 per-MAC TCP accept loops share one classification in [`shared/listener_error.rs`](../../mobile/src/main/rust/vpnhotspotd/src/shared/listener_error.rs):
+
+- after stop-token cancellation, any error is teardown and the loop exits quietly;
+- `EINTR` and `ECONNABORTED` are transient and retried without a report.
+  Linux returns `ECONNABORTED` only after it has dequeued and freed the connection;
+- `EINVAL` is terminal when the socket has left `TCP_LISTEN`, which Linux `inet_csk_accept` reports with `EINVAL`, for example after an external `SOCK_DESTROY`.
+  Bionic's `accept4` can also fail one accepted connection with an fwmarkd error, so `EINVAL` is terminal only when `SO_ACCEPTCONN` then does not read true.
+  A socket that still reads as listening gets a non-terminal report;
+- `EMFILE`, `ENFILE`, `ENOMEM`, `EACCES`, and `EPERM` are terminal.
+  Linux fails descriptor, socket-inode, and file allocation, and the LSM `socket_accept` hook, before it dequeues the connection.
+  These mean a descriptor leak, resource exhaustion, or a policy denial that retrying cannot fix, and spinning on them is worse than losing the listener.
+  `EMFILE` is per process, so it can end every daemon TCP listener at once.
+  The same errno from fwmarkd after a dequeue is treated the same way, because it reports the same condition.
+  `ENOBUFS` is not an `accept4` error on this path, so it stays unclassified;
+- other errors are reported and the loop keeps accepting.
+
+A terminal error is reported once, and then the loop exits and closes the listener.
+Reports use `dns.tcp_accept` with the MAC, or `nat66.tcp_accept` with the downstream, MAC, and listener port.
+A terminal `nat66.tcp_accept` report also carries the listener-state diagnostics described in [NAT66](nat66.md#tcp).
+The `dns.tcp_accept` report also carries the `SO_ACCEPTCONN` read as `so_acceptconn`.
+After a terminal error the session releases the listener and withdraws its routing: the DNS redirect and direct-port guard, or the NAT66 TPROXY rule.
+The next replacement then starts a new listener, and the other protocol's listener for that MAC is unaffected.
+A replacement handled before that release treats the dead listener as absent and starts the new listener at once, and the release then has nothing left to do.
+The exception is the session's last committed NAT66 listener.
+Releasing it disables NAT66 for the session, and NAT66 stays off until the session restarts; client or config updates do not bring it back.
+NAT66 is disabled the same way in three other cases:
+
+- the process-wide NAT66 firewall base fails to install at session start, even with no clients;
+- startup commits no NAT66 listener while clients are present;
+- a replacement commits no NAT66 listener while clients are present.
+
+A replacement that commits nothing because the last client left does not disable it.
+In NAT mode the downstream then behaves as in System mode, and native IPv6 can bypass the VPN.
+The reports of the failures that caused the disable are the user's signal; see [Disabled NAT66 In NAT Mode](nat66.md#disabled-nat66-in-nat-mode).
+
+The DNS and NAT66 UDP listener loops end the same way on `EACCES` or `EPERM` from a receive.
+The LSM `socket_recvmsg` hook runs before the protocol receive, so a denial leaves the datagram queued and readable.
+Every other UDP receive error dequeues its datagram or returns a pending `SO_ERROR` that the read clears.
+Those are reported and retried as before.
+The reports are `dns.udp_recv` or `nat66.udp_recv`, with the MAC.
+A terminal UDP error goes through the same release path as a terminal TCP error.
 
 ## Best-Effort Cleanup
 

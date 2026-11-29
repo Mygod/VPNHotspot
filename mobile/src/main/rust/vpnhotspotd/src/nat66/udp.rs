@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use tokio::io::Interest;
 use tokio::net::UdpSocket as TokioUdpSocket;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
@@ -20,9 +20,8 @@ use crate::{
     socket::{is_kernel_icmp_error, is_route_unreachable},
 };
 use vpnhotspotd::shared::icmp_nat::{is_special_destination, nat66_hop_limit, Nat66HopLimit};
-use vpnhotspotd::shared::model::{
-    mac_string, select_upstream_network, SelectedNetwork, SessionConfig,
-};
+use vpnhotspotd::shared::listener_error::is_persistent_receive_error;
+use vpnhotspotd::shared::model::{mac_string, select_upstream_network, SelectedNetwork};
 use vpnhotspotd::shared::nat66_counter::{Nat66CounterSource, Nat66Counters};
 
 mod icmp_error;
@@ -69,23 +68,24 @@ struct AssociationTask {
     association_event_tx: mpsc::UnboundedSender<UdpAssociationEvent>,
 }
 
-pub(crate) fn spawn_loop(
+pub(super) fn spawn_loop(
+    runtime: &super::Runtime,
     listener: UdpSocket,
-    config: Arc<Mutex<SessionConfig>>,
     stop: CancellationToken,
-    resources: super::ProcessResources,
-    counters: Nat66Counters,
-    dns: crate::dns::CounterSink,
     mac: [u8; 6],
 ) -> io::Result<()> {
     let super::ProcessResources {
         icmp: icmp_dispatcher,
         reply_sockets,
-    } = resources;
+    } = runtime.resources.clone();
     if let Err(e) = enable_recv_hop_limit(&listener) {
         report::io("nat66.udp_hop_limit_setup", e);
     }
     let listener = TokioUdpSocket::from_std(listener)?;
+    let config = runtime.shared.clone();
+    let counters = runtime.counters.clone();
+    let dns = runtime.dns.clone();
+    let closed = runtime.listener_closed.clone();
     spawn(async move {
         let listener_fd = listener.as_raw_fd();
         let mut retained_dns = None::<ReplySocketLease>;
@@ -113,7 +113,7 @@ pub(crate) fn spawn_loop(
                     }
                 }
             };
-        loop {
+        'listener: loop {
             while let Ok(event) = association_event_rx.try_recv() {
                 handle_association_event(&mut associations, event);
             }
@@ -469,7 +469,20 @@ pub(crate) fn spawn_loop(
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                             Err(e) => {
-                                report::io("nat66.udp_recv", e);
+                                let terminal = is_persistent_receive_error(&e);
+                                report::io_with_details(
+                                    "nat66.udp_recv",
+                                    e,
+                                    [("mac", mac_string(&mac))],
+                                );
+                                if terminal {
+                                    // As in the TCP accept loop: the cancelled token tells the
+                                    // session owner to release this listener and withdraw its
+                                    // TPROXY rule.
+                                    stop.cancel();
+                                    closed.notify_one();
+                                    break 'listener;
+                                }
                                 break;
                             }
                         }

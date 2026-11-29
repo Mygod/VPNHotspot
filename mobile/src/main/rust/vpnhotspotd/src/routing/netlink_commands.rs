@@ -55,6 +55,15 @@ pub(super) struct IpRouteCommand {
     pub(super) prefix_len: u8,
     pub(super) interface: String,
     pub(super) table: u32,
+    /// `RTA_PRIORITY`, sent on replace and delete alike. Linux treats IPv6 routes as duplicates or
+    /// replace targets only at the same metric, and a replace with `NLM_F_CREATE` adds the route
+    /// when no same-metric route exists. Delete matches the metric only when it is nonzero, so a
+    /// metric that identifies one owner must never be zero; `None` leaves the kernel default.
+    /// Sources:
+    /// https://android.googlesource.com/kernel/common/+/25ba973146002603d523f6160b0e663c5da2a21b/net/ipv6/ip6_fib.c#1104
+    /// https://android.googlesource.com/kernel/common/+/25ba973146002603d523f6160b0e663c5da2a21b/net/ipv6/ip6_fib.c#1272
+    /// https://android.googlesource.com/kernel/common/+/25ba973146002603d523f6160b0e663c5da2a21b/net/ipv6/route.c#4115
+    pub(super) metric: Option<u32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -302,6 +311,9 @@ fn route_message(command: &IpRouteCommand, interface: u32) -> RouteMessage {
             .push(RouteAttribute::Destination(command.destination.into()));
     }
     message.attributes.push(RouteAttribute::Oif(interface));
+    if let Some(metric) = command.metric {
+        message.attributes.push(RouteAttribute::Priority(metric));
+    }
     message
 }
 
@@ -441,6 +453,12 @@ pub(super) fn route_details(command: &IpRouteCommand) -> Vec<(String, String)> {
         ("prefix_len".to_owned(), command.prefix_len.to_string()),
         ("interface".to_owned(), command.interface.clone()),
         ("table".to_owned(), command.table.to_string()),
+        (
+            "metric".to_owned(),
+            command
+                .metric
+                .map_or_else(|| "default".to_owned(), |metric| metric.to_string()),
+        ),
     ]
 }
 
