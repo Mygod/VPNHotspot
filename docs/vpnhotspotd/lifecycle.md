@@ -243,10 +243,13 @@ firewall base state, drops the writer, and exits. Exiting also drops the NAT66
 UDP reply-socket registry and closes any remaining file descriptors; the
 registry creates no persistent routing or firewall state for Clean to remove.
 
-Kotlin closes the control connection when its last call closes or when the connection fails.
+Kotlin stops the daemon when its last call closes or when the connection fails.
+It only shuts down the write side of the control connection, which the daemon reads as EOF, and keeps reading frames until the daemon closes its side, so the nonfatal reports of the daemon's teardown reach the app.
+The daemon closes its side when its writer task ends, after teardown and the final report flush.
+Frames for calls that Kotlin already completed are logged and dropped; call IDs are never reused, so they cannot reach a later daemon's calls.
 It keeps logging the daemon's stdout and stderr until both pipes reach EOF, which is how it knows the daemon exited.
 Process death gives the same EOF.
-If the daemon has not exited 10 seconds after Kotlin closed the connection, Kotlin applies the launched-child cleanup policy that [`RootManager`](../../mobile/src/main/java/be/mygod/vpnhotspot/root/RootManager.kt) also applies to its root process: it sends `SIGTERM`, and if the daemon still has not exited 5 seconds later, `SIGKILL`.
+If the daemon has not exited 10 seconds after Kotlin shut down its side of the connection, Kotlin applies the launched-child cleanup policy that [`RootManager`](../../mobile/src/main/java/be/mygod/vpnhotspot/root/RootManager.kt) also applies to its root process: it sends `SIGTERM`, and if the daemon still has not exited 5 seconds later, `SIGKILL`.
 Each signal goes through a root command that first checks that `/proc/<pid>/cmdline` still contains the socket name of that launch, which is unique, so a process that reused the pid is never signalled.
 The daemon installs no `SIGTERM` handler, so either signal ends it at once.
 A daemon killed mid-teardown leaves what it had not removed yet, exactly as process death does, and Clean then removes what it can reconstruct.

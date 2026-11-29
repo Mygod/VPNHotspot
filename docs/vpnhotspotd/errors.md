@@ -83,12 +83,13 @@ report with `coalesced.suppressed_count` and `coalesced.window_ms` details. If
 reports continue, subsequent windows keep emitting at most one summary per
 second instead of reopening with another immediate report. If a category goes
 quiet for a full window, the pending batch closes and the next report is again
-emitted immediately. Daemon shutdown flushes pending summaries before the
-control writer is closed, but nonfatal control-frame delivery is best-effort
-during controller disconnect or idle shutdown. If an emitted nonfatal cannot be
-written to the control socket, the daemon writes the report to stderr, which
-falls back to logcat if the app-side stderr pipe is already closed. Terminal
-error frames are not coalesced.
+emitted immediately.
+Daemon shutdown flushes pending summaries before the control writer is closed.
+On a normal stop, Kotlin shuts down only its write side of the control connection and keeps reading until the daemon closes its side, so reports raised during teardown reach the app as nonfatal frames (see [Lifecycle](lifecycle.md#shutdown-and-clean)).
+Delivery is best-effort only when the connection closed outright: the app process died, or Kotlin's reader failed on a malformed frame or a read error and closed it.
+If an emitted nonfatal cannot be written to the control socket, the daemon writes the report to stderr.
+Kotlin logs the daemon's stderr until the daemon exits, so this falls back to logcat only once the app process has died.
+Terminal error frames are not coalesced.
 
 Because the coalescing key includes the Rust source location, reports from one
 shared helper that match in kind and errno are separated only by their context.

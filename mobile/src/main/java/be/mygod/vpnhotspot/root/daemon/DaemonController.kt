@@ -16,7 +16,6 @@ import be.mygod.vpnhotspot.root.daemon.ClientEnvelope.Command
 import be.mygod.vpnhotspot.util.Services
 import be.mygod.vpnhotspot.widget.SmartSnackbar
 import dalvik.system.BaseDexClassLoader
-import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readLineTo
 import kotlinx.coroutines.CancellationException
@@ -50,9 +49,7 @@ object DaemonController {
 
     private val lock = Mutex()
     private var socket: ALocalSocket? = null
-    private var input: ByteReadChannel? = null
     private var output: ByteWriteChannel? = null
-    private var readerJob: Job? = null
     private var nextCallId = 1L
     private val calls = MutableLongObjectMap<Call>()
     private var daemonStdioClosing = false
@@ -203,9 +200,8 @@ object DaemonController {
                     }
                 }
                 socket = acceptedDaemon
-                input = acceptedDaemon.openReadChannel()
+                startReaderLocked(acceptedDaemon)
                 output = acceptedDaemon.openWriteChannel()
-                startReaderLocked(input!!)
                 Timber.d("Started $BINARY_NAME")
             }
         } catch (e: Exception) {
@@ -307,8 +303,15 @@ object DaemonController {
         return nextCallId.also { nextCallId = if (it == Long.MAX_VALUE) 1 else it + 1 }
     }
 
-    private fun startReaderLocked(input: ByteReadChannel) {
-        readerJob = logScope.launch {
+    /**
+     * Reads [daemon] until it closes, and then closes it.
+     * Once [closeConnectionLocked] has detached [daemon], this only drains what the stopping daemon still sends, such as
+     * its teardown reports.
+     * Call IDs are never reused, so frames for calls of a detached daemon find no call.
+     */
+    private fun startReaderLocked(daemon: ALocalSocket) {
+        val input = daemon.openReadChannel()
+        logScope.launch {
             try {
                 while (currentCoroutineContext().isActive) {
                     val envelope = DaemonEnvelope.ADAPTER.decode(DaemonIpc.readFrame(input))
@@ -398,7 +401,7 @@ object DaemonController {
                                 }
                             }
                             if (protocolError != null) lock.withLock {
-                                closeAndClearStateLocked(cause = protocolError)
+                                if (socket === daemon) closeAndClearStateLocked(protocolError)
                             }
                         }
                         null -> throw IOException("Missing daemon frame")
@@ -407,11 +410,17 @@ object DaemonController {
             } catch (_: CancellationException) {
             } catch (e: Exception) {
                 lock.withLock {
-                    if (!daemonStdioClosing) {
+                    if (socket === daemon) {
                         Timber.w(e)
                         SmartSnackbar.make(e).show()
-                    }
-                    closeAndClearStateLocked(cancelReader = false, cause = e)
+                        closeAndClearStateLocked(e)
+                    } else if (e !is EOFException) Timber.w(e)  // EOF is a detached daemon closing after its teardown
+                }
+            } finally {
+                try {
+                    daemon.close()
+                } catch (e: IOException) {
+                    Timber.w(e)
                 }
             }
         }
@@ -463,12 +472,9 @@ object DaemonController {
         closeConnectionLocked()
     }
 
-    private fun closeAndClearStateLocked(
-        cancelReader: Boolean = true,
-        cause: Throwable? = null,
-    ) {
-        if (cause != null) completeCallsLocked(cause)
-        closeConnectionLocked(cancelReader)
+    private fun closeAndClearStateLocked(cause: Throwable) {
+        completeCallsLocked(cause)
+        closeConnectionLocked()
     }
 
     private suspend fun writeCommandLocked(id: Long, command: ClientEnvelope) {
@@ -477,26 +483,25 @@ object DaemonController {
     }
 
     /**
-     * Stops the current daemon: the daemon tears down once its control connection closes, and [daemonReaper] makes sure
-     * that it exits.
+     * Stops the current daemon: the daemon tears down once it reads EOF on its control connection, and [daemonReaper]
+     * makes sure that it exits.
+     * Only the write side is shut down, so the reader keeps receiving the daemon's teardown reports until the daemon
+     * closes its end; a connection that never got a write channel is closed outright.
      * Its stdio keeps being logged until it exits, which is what [daemonExit] waits for.
      */
-    private fun closeConnectionLocked(cancelReader: Boolean = true) {
-        val wasConnected = socket != null || input != null || output != null || readerJob != null
+    private fun closeConnectionLocked() {
+        val wasConnected = socket != null
         if (wasConnected) Timber.d("Stopping $BINARY_NAME")
         daemonStdioClosing = true
         completeCallsLocked(IOException("$BINARY_NAME connection closed"))
-        if (cancelReader) readerJob?.cancel()
-        readerJob = null
-        input?.cancel(null)
-        output?.cancel(null)
-        try {
+        val output = output
+        // Cancelling the write channel shuts down the output half of the socket.
+        if (output != null) output.cancel(null) else try {
             socket?.close()
         } catch (_: IOException) { }
         daemonReaper?.start()
         daemonReaper = null
-        input = null
-        output = null
+        this.output = null
         socket = null
         if (wasConnected) Timber.d("Stopped $BINARY_NAME")
     }
