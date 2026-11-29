@@ -67,7 +67,7 @@ object MacLookup {
                                     ?: throw UnexpectedError(mac, findWithinHorizon(garbagePattern, 0))
                             }
                         }
-                        520, 521, 522 -> throw IOException("[$responseCode] " +
+                        502, 503, 504, 520, 521, 522 -> throw IOException("[$responseCode] " +
                                 conn.findErrorStream.bufferedReader().readText())
                         else -> throw UnexpectedError(mac, "[$responseCode] " +
                                 conn.findErrorStream.bufferedReader().readText())
