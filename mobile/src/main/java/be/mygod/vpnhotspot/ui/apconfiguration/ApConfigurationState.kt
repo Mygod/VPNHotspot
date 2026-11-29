@@ -234,11 +234,6 @@ class ApConfigurationState(
     private fun generateConfigError(context: Context, requirePassword: Boolean, checkChannels: Boolean): String? {
         ssidError(ssid, hexSsid, context)?.let { return it }
         if (requirePassword) passwordError(password, context)?.let { return it }
-        if (requirePassword && !p2pMode && Build.VERSION.SDK_INT >= 30) try {
-            SoftApConfigurationCompat.testPlatformValidity(password, selectedSecurityType)
-        } catch (e: Exception) {
-            return e.readableMessage
-        }
         validateOptionalLong(timeout) {
             if (!p2pMode && Build.VERSION.SDK_INT >= 30) {
                 SoftApConfigurationCompat.testPlatformTimeoutValidity(it)
@@ -401,7 +396,12 @@ class ApConfigurationState(
                 if (value.length in 8..63) null else context.getString(R.string.wifi_password_error_length)
             }
             else -> if (value.isNotEmpty()) null else context.getString(R.string.wifi_password_error_required)
-        }
+        } ?: if (!p2pMode && Build.VERSION.SDK_INT >= 30) try {
+            SoftApConfigurationCompat.testPlatformValidity(value, selectedSecurityType)
+            null
+        } catch (e: Exception) {
+            e.readableMessage
+        } else null
     }
 
     private fun load(config: SoftApConfigurationCompat) {
