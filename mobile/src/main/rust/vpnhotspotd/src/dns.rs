@@ -482,9 +482,9 @@ fn spawn_udp_loop(
                                                 );
                                             } else {
                                                 let mut details = vec![("source", source.to_string())];
-                                                // Temporary diagnostics: tell a full conntrack table from an
-                                                // external firewall drop before deciding whether to demote
-                                                // this report.
+                                                // Temporary diagnostics, sampled after the failure as context
+                                                // (not proof) to tell a full conntrack table from an external
+                                                // firewall drop before deciding whether to demote this report.
                                                 if e.raw_os_error() == Some(libc::EPERM) {
                                                     for key in ["nf_conntrack_count", "nf_conntrack_max"] {
                                                         let path = format!("/proc/sys/net/netfilter/{key}");
