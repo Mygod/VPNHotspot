@@ -226,14 +226,16 @@ short-lived DNS query task holds its own lease so listener cancellation cannot
 close the socket while a detached query is completing. The last lease removes
 the entry and closes the socket.
 
-A reply socket remains a nonblocking IPv6 UDP socket with `SO_REUSEADDR`, the
+An exact reply socket is a nonblocking IPv6 UDP socket with `SO_REUSEADDR`, the
 daemon `SO_MARK`, and `IPV6_TRANSPARENT`, bound to the exact original destination
 address and port that must appear as the downstream reply source. A failed
 downstream send is retried once on the same leased file descriptor; it does not
 create a second exact bind while the original socket is still live. Host- or
 network-unreachable downstream reply sends are treated as client reachability
 churn and logged. Reply socket acquisition and other unexpected send failures
-remain structured nonfatals.
+remain structured nonfatals. The raw path in
+[Raw Reply Fallback](#raw-reply-fallback) has no `SO_REUSEADDR` or port bind,
+and drops `ENOBUFS` without a retry.
 
 UDP hop-limit behavior is part of the NAT66 contract. Missing hop-limit
 metadata is reported and the datagram is dropped. Expired hop limit produces a
