@@ -1,9 +1,12 @@
 package be.mygod.vpnhotspot.manage
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import androidx.annotation.DoNotInline
 import be.mygod.vpnhotspot.App.Companion.app
+import be.mygod.vpnhotspot.R
+import be.mygod.vpnhotspot.widget.SmartSnackbar
 import timber.log.Timber
 
 object ManageBar {
@@ -23,7 +26,16 @@ object ManageBar {
                 .setClassName("com.android.settings", "com.android.settings.Settings\$TetherSettingsActivity"))
         } catch (e: RuntimeException) {
             eSuppressed?.let { e.addSuppressed(eSuppressed) }
-            Timber.w(e)
+            when (e) {
+                is ActivityNotFoundException, is SecurityException -> {
+                    when (eSuppressed) {
+                        null, is ActivityNotFoundException, is SecurityException -> Timber.d(e)
+                        else -> Timber.w(e)
+                    }
+                    SmartSnackbar.make(R.string.tethering_manage_unavailable).show()
+                }
+                else -> Timber.w(e)
+            }
         }
     }
 }
