@@ -265,6 +265,11 @@ connection, sends an initial neighbour dump and bridge topology snapshot, then
 streams deltas until cancellation. Stopping drops both connections. Link events
 refresh bridge topology only when it changes.
 
+The monitor drops neighbour entries in `NUD_NOARP` state or with interface index 0 before resolving their interface name, in both the dump and the event path, so they never cost a lookup or produce a report.
+A dump names the remaining entries from a link dump read just before the neighbour dump, and an index missing from that map becomes `if<N>` without a report.
+Each remaining event entry has its interface name resolved with a link request on the request connection.
+A missing link falls back to `if<N>`, and any other lookup failure reports a structured nonfatal (`neighbour.link_name`, with the ifindex) and uses the same fallback.
+
 The initial dump is sent with `replace_neighbours` set, so the app replaces its
 neighbour map rather than merging into it. After an event overrun the monitor
 sends another full dump and topology snapshot the same way. Without it, a lost
