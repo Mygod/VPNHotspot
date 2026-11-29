@@ -6,6 +6,8 @@ compatibility or cleanup impact.
 
 ## Ownership
 
+- One app process runs at most one daemon process at a time.
+  Kotlin starts a daemon only after the previous one exited, because two daemons would remove each other's identical rules, routes, and process-wide resources (see [Lifecycle](lifecycle.md#process-startup)).
 - A session owns daemon runtime state for exactly one downstream interface.
 - The downstream interface is immutable for a session. Replacing a session may
   change config details, but not `SessionConfig.downstream`.

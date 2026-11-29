@@ -16,6 +16,14 @@ Android's linker from a root command. It creates:
 - stdout and stderr pipes that are drained into Timber;
 - one root command invocation that starts the daemon with the socket name.
 
+The root command returns the daemon's pid without waiting for it, so the pid stays usable after the root process closes.
+Before creating any of these, Kotlin waits for the daemon it launched before to exit.
+Otherwise the new daemon could set up the same rules, routes, NFQUEUE binding, and netd forwarding request that the old one is still tearing down, and the old teardown would remove the new state.
+A daemon has exited once both of its stdio pipes reach EOF.
+Its child processes (`iptables-restore`, `ip6tables-restore`, `ndc`, and `dumpsys`) get their own pipes or `/dev/null` for stdout and stderr, so nothing else holds the pipes.
+Kotlin waits outside its controller lock, so the old daemon's remaining output is still processed during the wait.
+The wait has no timeout: cancelling the caller is the only way out, and a daemon that does not exit is handled by the kill policy under [Shutdown And Clean](#shutdown-and-clean).
+
 The Rust entry point accepts exactly one argument: that socket name. It connects
 back to the abstract Unix socket, splits the stream, starts a writer task for
 outbound frames, initializes the nonfatal reporter, and builds process-wide
@@ -42,10 +50,9 @@ notifications are gone. The downstream IPv4 wait, the RA loop, and routing's
 phone-address following already re-query on any event, and the neighbour
 monitor sends a replacing snapshot (see below).
 
-The daemon does not listen for arbitrary clients. The app-side controller owns
-the listening socket and accepts only a peer whose Unix socket credentials have
-`uid=0`; non-root peers are closed and the controller keeps waiting within the
-startup timeout. The daemon connects to that single controller.
+The daemon does not listen for arbitrary clients.
+The app-side controller owns the listening socket and accepts only a peer whose Unix socket credentials have `uid=0`; non-root peers are closed and the controller keeps waiting, without a timeout.
+The daemon connects to that single controller.
 
 ## Calls
 
@@ -235,6 +242,16 @@ withdraw-cleanup, clears the IPsec aggregate, removes process-wide IPv6 NAT
 firewall base state, drops the writer, and exits. Exiting also drops the NAT66
 UDP reply-socket registry and closes any remaining file descriptors; the
 registry creates no persistent routing or firewall state for Clean to remove.
+
+Kotlin closes the control connection when its last call closes or when the connection fails.
+It keeps logging the daemon's stdout and stderr until both pipes reach EOF, which is how it knows the daemon exited.
+Process death gives the same EOF.
+If the daemon has not exited 10 seconds after Kotlin closed the connection, Kotlin applies the launched-child cleanup policy that [`RootManager`](../../mobile/src/main/java/be/mygod/vpnhotspot/root/RootManager.kt) also applies to its root process: it sends `SIGTERM`, and if the daemon still has not exited 5 seconds later, `SIGKILL`.
+Each signal goes through a root command that first checks that `/proc/<pid>/cmdline` still contains the socket name of that launch, which is unique, so a process that reused the pid is never signalled.
+The daemon installs no `SIGTERM` handler, so either signal ends it at once.
+A daemon killed mid-teardown leaves what it had not removed yet, exactly as process death does, and Clean then removes what it can reconstruct.
+Kotlin shows each signal it sends as a warning that suggests Clean, and shows a failed root command the same way.
+If the daemon cannot be killed, the next daemon start keeps waiting until its caller is cancelled.
 
 `CleanRoutingCommand` is stronger than normal shutdown. It:
 

@@ -105,12 +105,24 @@ object RootManager : RootSession(), Logger {
         super.handleRootLifecycle(rootProcess)
     } finally {
         scope.launch {
-            if (withTimeoutOrNull(10.seconds) { rootProcess.process.awaitExit() } == null) {
-                rootProcess.process.destroy()
-                if (withTimeoutOrNull(5.seconds) { rootProcess.process.awaitExit() } == null) {
-                    rootProcess.process.destroyForcibly()
-                }
+            reapLaunchedChild({ rootProcess.process.awaitExit() }, { rootProcess.process.destroy() }) {
+                rootProcess.process.destroyForcibly()
             }
+        }
+    }
+
+    /**
+     * Cleanup policy for a launched child process that should exit on its own:
+     * wait 10 seconds for [awaitExit], then [terminate] it (SIGTERM), wait 5 more seconds, then [kill] it (SIGKILL).
+     */
+    suspend fun reapLaunchedChild(
+        awaitExit: suspend () -> Unit,
+        terminate: suspend () -> Unit,
+        kill: suspend () -> Unit,
+    ) {
+        if (withTimeoutOrNull(10.seconds) { awaitExit() } == null) {
+            terminate()
+            if (withTimeoutOrNull(5.seconds) { awaitExit() } == null) kill()
         }
     }
 
