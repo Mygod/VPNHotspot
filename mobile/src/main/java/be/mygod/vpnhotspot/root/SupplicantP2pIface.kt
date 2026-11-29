@@ -3,7 +3,7 @@ package be.mygod.vpnhotspot.root
 import android.hardware.wifi.supplicant.IfaceType
 import android.os.IHwBinder
 import android.os.IHwInterface
-import android.os.RemoteException
+import android.os.ServiceSpecificException
 import be.mygod.librootkotlinx.ParcelableThrowable
 import be.mygod.vpnhotspot.util.callSuper
 import be.mygod.vpnhotspot.util.matches
@@ -111,8 +111,22 @@ object SupplicantP2pIface {
     private val type by lazy { classIfaceInfo.getDeclaredField("type") }
     private val code by lazy { classSupplicantStatus.getDeclaredField("code") }
     private val debugMessage by lazy { classSupplicantStatus.getDeclaredField("debugMessage") }
+    /**
+     * HIDL status codes share their values with the AIDL `SupplicantStatusCode`, so a failed status is thrown in the
+     * shape the AIDL backend reports it in, letting callers classify both backends alike. In particular,
+     * wpa_supplicant reports a failed group addition as `FAILURE_UNKNOWN` on both backends.
+     *
+     * https://android.googlesource.com/platform/hardware/interfaces/+/refs/tags/android-10.0.0_r1/wifi/supplicant/1.0/types.hal#21
+     * https://android.googlesource.com/platform/hardware/interfaces/+/refs/tags/android-10.0.0_r1/wifi/supplicant/1.0/types.hal#47
+     * https://android.googlesource.com/platform/hardware/interfaces/+/refs/tags/android-12.0.0_r1/wifi/supplicant/1.4/types.hal#84
+     * https://android.googlesource.com/platform/hardware/interfaces/+/refs/tags/android-13.0.0_r1/wifi/supplicant/aidl/aidl_api/android.hardware.wifi.supplicant/1/android/hardware/wifi/supplicant/SupplicantStatusCode.aidl#36
+     * https://android.googlesource.com/platform/external/wpa_supplicant_8/+/refs/tags/android-10.0.0_r1/wpa_supplicant/hidl/1.2/p2p_iface.cpp#1656
+     * https://android.googlesource.com/platform/external/wpa_supplicant_8/+/refs/tags/android-13.0.0_r1/wpa_supplicant/aidl/p2p_iface.cpp#1918
+     * https://android.googlesource.com/platform/external/wpa_supplicant_8/+/refs/tags/android-17.0.0_r1/wpa_supplicant/aidl/p2p_iface.cpp#1890
+     */
     private inline fun requireSuccess(status: Any?, operation: String) = code.getInt(status).let { code ->
-        if (code != 0) throw RemoteException("P2P supplicant HIDL $operation failed: $code (${debugMessage[status]})")
+        if (code != 0) throw ServiceSpecificException(code,
+            "P2P supplicant HIDL $operation failed: $code (${debugMessage[status]})")
     }
 
     /**

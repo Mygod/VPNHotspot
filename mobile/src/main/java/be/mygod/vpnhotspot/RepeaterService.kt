@@ -760,6 +760,7 @@ class RepeaterService : Service(), CoroutineScope {
                             addGroupFailure?.fallback = fallback.reason.toString()
                             // The reproduced AIDL path reports this mode conflict as generic FAILURE_UNKNOWN; require
                             // the framework's independent BUSY result so unrelated generic failures remain reportable.
+                            // HIDL statuses arrive in the same shape; see SupplicantP2pIface.requireSuccess.
                             val incompatibleMode = fallback.reason == WifiP2pManager.BUSY && (expected ||
                                     (rootCause as? ServiceSpecificException)?.errorCode ==
                                     SupplicantStatusCode.FAILURE_UNKNOWN)
