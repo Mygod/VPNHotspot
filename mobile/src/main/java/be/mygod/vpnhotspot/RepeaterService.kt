@@ -49,6 +49,7 @@ import be.mygod.vpnhotspot.util.TileServiceDismissHandle
 import be.mygod.vpnhotspot.util.UnblockCentral
 import be.mygod.vpnhotspot.util.broadcastReceiver
 import be.mygod.vpnhotspot.util.ensureReceiverUnregistered
+import be.mygod.vpnhotspot.util.findCause
 import be.mygod.vpnhotspot.util.getRootCause
 import be.mygod.vpnhotspot.util.intentFilter
 import be.mygod.vpnhotspot.util.readableMessage
@@ -750,15 +751,19 @@ class RepeaterService : Service(), CoroutineScope {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        val expected = e.cause is SupplicantP2pIface.Hidl12UnsupportedException ||
-                                e.cause is SupplicantP2pIface.P2pInterfaceUnavailableException
+                        val rootCause = e.getRootCause()
+                        val expected = rootCause is SupplicantP2pIface.Hidl12UnsupportedException ||
+                                rootCause is SupplicantP2pIface.P2pInterfaceUnavailableException
+                        val addGroupFailure = e.findCause<RepeaterCommands.AddGroupException>()
                         try {
                             createFrameworkGroup(channel, null) // possibly HIDL <1.2, start default group instead
                         } catch (fallback: StartFailure) {
+                            addGroupFailure?.fallback = fallback.reason.toString()
                             // The reproduced AIDL path reports this mode conflict as generic FAILURE_UNKNOWN; require
                             // the framework's independent BUSY result so unrelated generic failures remain reportable.
+                            // HIDL statuses arrive in the same shape; see SupplicantP2pIface.requireSuccess.
                             val incompatibleMode = fallback.reason == WifiP2pManager.BUSY && (expected ||
-                                    (e.getRootCause() as? ServiceSpecificException)?.errorCode ==
+                                    (rootCause as? ServiceSpecificException)?.errorCode ==
                                     SupplicantStatusCode.FAILURE_UNKNOWN)
                             if (incompatibleMode) {
                                 Timber.i("Supplicant group creation unavailable; framework fallback rejected as busy")
@@ -776,6 +781,7 @@ class RepeaterService : Service(), CoroutineScope {
                             fallback.addSuppressed(e)
                             throw fallback
                         }
+                        addGroupFailure?.fallback = "created"
                         if (!expected) Timber.w(e)
                         SmartSnackbar.make(e).show()
                     }

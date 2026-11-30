@@ -35,6 +35,7 @@ import be.mygod.vpnhotspot.util.CrashlyticsKeyProvider
 import be.mygod.vpnhotspot.util.DeviceStorageApp
 import be.mygod.vpnhotspot.util.InPlaceExecutor
 import be.mygod.vpnhotspot.util.Services
+import be.mygod.vpnhotspot.util.findCause
 import be.mygod.vpnhotspot.util.getRootCause
 import be.mygod.vpnhotspot.util.privateLookup
 import be.mygod.vpnhotspot.widget.SmartSnackbar
@@ -123,7 +124,8 @@ class App : Application() {
                 } else {
                     if (priority >= Log.WARN || priority == Log.DEBUG) Log.println(priority, tag, message)
                     if (priority >= Log.INFO && t !is NoShellException) {
-                        val crashlyticsKeys = (t as? CrashlyticsKeyProvider)?.crashlyticsKeys
+                        // a root command's failure arrives as the cause of librootkotlinx's RemoteException
+                        val crashlyticsKeys = t.findCause<CrashlyticsKeyProvider>()?.crashlyticsKeys
                             ?: (t.getRootCause() as? ServiceSpecificException)?.let {
                                 CustomKeysAndValues.Builder()
                                     .putInt("android.serviceSpecific.errorCode", it.errorCode)
