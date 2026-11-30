@@ -6,6 +6,13 @@ compatibility or cleanup impact.
 
 ## Ownership
 
+- One app process runs at most one daemon process at a time.
+  Kotlin starts a daemon only after the previous one exited, because two daemons would remove each other's identical rules, routes, and process-wide resources (see [Lifecycle](lifecycle.md#process-startup)).
+- A daemon builds process-wide state only while it holds the [single-instance guard](lifecycle.md#single-instance-guard), so it never overlaps a daemon left running by an app process that died.
+  A daemon that cannot take the guard reports it and exits.
+  A daemon still waiting for the guard exits when its controller goes away, instead of outliving it.
+- A daemon leads its own [process group](lifecycle.md#process-group), and Kotlin's kill policy signals that group, so the children of a killed daemon are signalled with it instead of being left to change routing state after the next daemon or Clean started.
+  A daemon that cannot lead its group reports it, and a kill then reaches only the daemon.
 - A session owns daemon runtime state for exactly one downstream interface.
 - The downstream interface is immutable for a session. Replacing a session may
   change config details, but not `SessionConfig.downstream`.

@@ -7,29 +7,25 @@ import android.os.Process
 import android.system.ErrnoException
 import android.system.OsConstants
 import androidx.collection.MutableLongObjectMap
-import be.mygod.librootkotlinx.io.FileDescriptorByteReadChannel
 import be.mygod.librootkotlinx.io.openReadChannel
 import be.mygod.librootkotlinx.net.ALocalServerSocket
 import be.mygod.librootkotlinx.net.ALocalSocket
 import be.mygod.vpnhotspot.App.Companion.app
-import be.mygod.vpnhotspot.io.drainLines
-import be.mygod.vpnhotspot.io.isEBADF
 import be.mygod.vpnhotspot.root.RootManager
 import be.mygod.vpnhotspot.root.daemon.ClientEnvelope.Command
 import be.mygod.vpnhotspot.util.Services
 import be.mygod.vpnhotspot.widget.SmartSnackbar
 import dalvik.system.BaseDexClassLoader
-import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readLineTo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.currentCoroutineContext
@@ -53,13 +49,19 @@ object DaemonController {
 
     private val lock = Mutex()
     private var socket: ALocalSocket? = null
-    private var input: ByteReadChannel? = null
     private var output: ByteWriteChannel? = null
-    private var readerJob: Job? = null
     private var nextCallId = 1L
     private val calls = MutableLongObjectMap<Call>()
     private var daemonStdioClosing = false
     private var daemonStdioEofReported = false
+    /**
+     * Completes once both stdio pipes of the last launched daemon reach EOF, which happens only after that process
+     * exited: its children get their own pipes or /dev/null.
+     * A replacement daemon starts only after this, so two daemons never mutate routing state concurrently.
+     */
+    private var daemonExit: Job? = null
+    /** [RootManager.reapLaunchedChild] for the launched daemon, started once the controller stops it. */
+    private var daemonReaper: Job? = null
     private val logScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val stdoutLog = DaemonLog("stdout") { Timber.tag(BINARY_NAME).i(it) }
     private val stderrLog = DaemonLog("stderr") { Timber.tag(BINARY_NAME).e(it) }
@@ -149,12 +151,31 @@ object DaemonController {
         var stdout: ParcelFileDescriptor? = null
         var stderr: ParcelFileDescriptor? = null
         try {
-            stdout = stdoutLog.openPipe(logScope)
-            stderr = stderrLog.openPipe(logScope)
+            val exit = Job()
+            daemonExit = exit
+            try {
+                val stdio = CoroutineScope(logScope.coroutineContext + exit)
+                stdout = stdoutLog.openPipe(stdio)
+                stderr = stderrLog.openPipe(stdio)
+            } finally {
+                exit.complete()
+            }
             ALocalServerSocket(LocalServerSocket(socketName), Services.mainHandler).use { serverSocket ->
                 RootManager.use { server ->
                     try {
-                        server.execute(RunDaemon(command, socketName, stdout!!, stderr!!))
+                        // A root-side job cancelled before it starts never runs RunDaemon, which then keeps the pipe
+                        // write ends open until the root process garbage-collects them or exits, and daemonExit waits
+                        // for them. So a submitted launch always completes and gets its reaper; cancellation takes
+                        // effect after.
+                        withContext(NonCancellable) {
+                            val pid = server.execute(RunDaemon(command, socketName, stdout!!, stderr!!)).value
+                            daemonReaper = logScope.launch(start = CoroutineStart.LAZY) {
+                                RootManager.reapLaunchedChild(
+                                    { exit.join() },
+                                    { killDaemon(pid, socketName, OsConstants.SIGTERM) },
+                                ) { killDaemon(pid, socketName, OsConstants.SIGKILL) }
+                            }
+                        }
                     } finally {
                         try {
                             stdout?.close()
@@ -185,9 +206,8 @@ object DaemonController {
                     }
                 }
                 socket = acceptedDaemon
-                input = acceptedDaemon.openReadChannel()
+                startReaderLocked(acceptedDaemon)
                 output = acceptedDaemon.openWriteChannel()
-                startReaderLocked(input!!)
                 Timber.d("Started $BINARY_NAME")
             }
         } catch (e: Exception) {
@@ -202,9 +222,25 @@ object DaemonController {
         }
     }
 
+    /**
+     * Runs [block] under [lock], where it may start a daemon.
+     * While no daemon is connected, this first waits for the previous one to exit, outside [lock] so that nothing the
+     * exiting daemon needs to make progress is blocked behind the wait.
+     * Cancelling the caller is the only way out of that wait; a daemon that does not exit gets [daemonReaper].
+     */
+    private suspend inline fun <T> withDaemonLock(block: () -> T): T {
+        while (true) {
+            lock.withLock {
+                val exit = daemonExit
+                if (socket != null || exit == null || exit.isCompleted) return block()
+                exit
+            }.join()
+        }
+    }
+
     private suspend fun request(command: ClientEnvelope): ReplyFrame {
         var id = 0L
-        val reply = lock.withLock {
+        val reply = withDaemonLock {
             id = nextCallIdLocked()
             val reply = CompletableDeferred<ReplyFrame>()
             try {
@@ -236,7 +272,7 @@ object DaemonController {
 
     private suspend fun eventCall(command: ClientEnvelope): EventCall {
         val channel = Channel<EventFrame>(Channel.UNLIMITED)
-        val id = lock.withLock {
+        val id = withDaemonLock {
             val id = nextCallIdLocked()
             try {
                 ensureDaemonLocked()
@@ -273,8 +309,15 @@ object DaemonController {
         return nextCallId.also { nextCallId = if (it == Long.MAX_VALUE) 1 else it + 1 }
     }
 
-    private fun startReaderLocked(input: ByteReadChannel) {
-        readerJob = logScope.launch {
+    /**
+     * Reads [daemon] until it closes, and then closes it.
+     * Once [closeConnectionLocked] has detached [daemon], this only drains what the stopping daemon still sends, such as
+     * its teardown reports.
+     * Call IDs are never reused, so frames for calls of a detached daemon find no call.
+     */
+    private fun startReaderLocked(daemon: ALocalSocket) {
+        val input = daemon.openReadChannel()
+        logScope.launch {
             try {
                 while (currentCoroutineContext().isActive) {
                     val envelope = DaemonEnvelope.ADAPTER.decode(DaemonIpc.readFrame(input))
@@ -364,7 +407,7 @@ object DaemonController {
                                 }
                             }
                             if (protocolError != null) lock.withLock {
-                                closeAndClearStateLocked(cause = protocolError)
+                                if (socket === daemon) closeAndClearStateLocked(protocolError)
                             }
                         }
                         null -> throw IOException("Missing daemon frame")
@@ -373,11 +416,17 @@ object DaemonController {
             } catch (_: CancellationException) {
             } catch (e: Exception) {
                 lock.withLock {
-                    if (!daemonStdioClosing) {
+                    if (socket === daemon) {
                         Timber.w(e)
                         SmartSnackbar.make(e).show()
-                    }
-                    closeAndClearStateLocked(cancelReader = false, cause = e)
+                        closeAndClearStateLocked(e)
+                    } else if (e !is EOFException) Timber.w(e)  // EOF is a detached daemon closing after its teardown
+                }
+            } finally {
+                try {
+                    daemon.close()
+                } catch (e: IOException) {
+                    Timber.w(e)
                 }
             }
         }
@@ -424,17 +473,14 @@ object DaemonController {
         }
     }
 
-    private suspend fun maybeShutdownLocked() {
+    private fun maybeShutdownLocked() {
         if (output == null || calls.isNotEmpty()) return
         closeConnectionLocked()
     }
 
-    private suspend fun closeAndClearStateLocked(
-        cancelReader: Boolean = true,
-        cause: Throwable? = null,
-    ) {
-        if (cause != null) completeCallsLocked(cause)
-        closeConnectionLocked(cancelReader)
+    private fun closeAndClearStateLocked(cause: Throwable) {
+        completeCallsLocked(cause)
+        closeConnectionLocked()
     }
 
     private suspend fun writeCommandLocked(id: Long, command: ClientEnvelope) {
@@ -442,42 +488,62 @@ object DaemonController {
         DaemonIpc.writeFrame(output!!, ClientEnvelope.ADAPTER.encode(command.copy(call_id = id)))
     }
 
-    private suspend fun closeConnectionLocked(cancelReader: Boolean = true) = withContext(NonCancellable) {
-        val wasConnected = socket != null || input != null || output != null || readerJob != null
+    /**
+     * Stops the current daemon: the daemon tears down once it reads EOF on its control connection, and [daemonReaper]
+     * makes sure that it exits.
+     * Only the write side is shut down, so the reader keeps receiving the daemon's teardown reports until the daemon
+     * closes its end; a connection that never got a write channel is closed outright.
+     * Its stdio keeps being logged until it exits, which is what [daemonExit] waits for.
+     */
+    private fun closeConnectionLocked() {
+        val wasConnected = socket != null
         if (wasConnected) Timber.d("Stopping $BINARY_NAME")
         daemonStdioClosing = true
         completeCallsLocked(IOException("$BINARY_NAME connection closed"))
-        if (cancelReader) readerJob?.cancel()
-        readerJob = null
-        input?.cancel(null)
-        output?.cancel(null)
-        try {
+        val output = output
+        // Cancelling the write channel shuts down the output half of the socket.
+        if (output != null) output.cancel(null) else try {
             socket?.close()
         } catch (_: IOException) { }
-        withContext(Dispatchers.Main.immediate) {
-            stdoutLog.close()
-            stderrLog.close()
-        }
-        input = null
-        output = null
+        daemonReaper?.start()
+        daemonReaper = null
+        this.output = null
         socket = null
         if (wasConnected) Timber.d("Stopped $BINARY_NAME")
     }
 
-    private class DaemonLog(private val stream: String, private val log: (String) -> Unit) {
-        private var channel: FileDescriptorByteReadChannel? = null
-        private val line = StringBuilder()
-        private var job: Job? = null
+    /** Sends [signal] to a daemon that did not exit after it was stopped, and reports doing so. */
+    private suspend fun killDaemon(pid: Int, socketName: String, signal: Int) {
+        val name = if (signal == OsConstants.SIGKILL) "SIGKILL" else "SIGTERM"
+        try {
+            if (!RootManager.use { it.execute(KillDaemon(pid, socketName, signal)) }.value) return
+            val e = IOException("$BINARY_NAME pid $pid did not exit after stop, sent $name; Clean may be needed")
+            Timber.w(e)
+            SmartSnackbar.make(e).show()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e)
+            SmartSnackbar.make(e).show()
+        }
+    }
 
+    private class DaemonLog(private val stream: String, private val log: (String) -> Unit) {
+        private val line = StringBuilder()
+
+        /**
+         * Returns the write end of a new pipe.
+         * A job in [scope] logs the read end line by line until EOF, which arrives once every holder of the write end
+         * has closed it.
+         */
         fun openPipe(scope: CoroutineScope): ParcelFileDescriptor {
             val pipe = ParcelFileDescriptor.createPipe()
             var readEnd: ParcelFileDescriptor? = pipe[0]
             var writeEnd: ParcelFileDescriptor? = pipe[1]
             try {
                 val channel = readEnd!!.openReadChannel(Services.mainHandler)
-                this.channel = channel
                 readEnd = null
-                job = scope.launch {
+                scope.launch {
                     try {
                         while (channel.readLineTo(line) >= 0) {
                             log(line.toString())
@@ -494,9 +560,11 @@ object DaemonController {
                             }
                         }
                     } catch (e: ErrnoException) {
-                        if (e.errno != OsConstants.EBADF) Timber.w(e)
+                        Timber.w(e)
                     } catch (e: IOException) {
-                        if (!e.isEBADF) Timber.w(e)
+                        Timber.w(e)
+                    } finally {
+                        channel.cancel(null)
                     }
                 }
                 return writeEnd!!.also { writeEnd = null }
@@ -508,32 +576,6 @@ object DaemonController {
                     writeEnd?.close()
                 } catch (_: IOException) { }
             }
-        }
-
-        suspend fun close() {
-            channel?.let {
-                try {
-                    it.drain()
-                } catch (e: ErrnoException) {
-                    if (e.errno != OsConstants.EBADF) Timber.w(e)
-                } catch (e: IOException) {
-                    if (!e.isEBADF) Timber.w(e)
-                }
-            }
-            job?.cancelAndJoin()
-            job = null
-            channel?.let {
-                try {
-                    it.drainLines(line, flushPartial = true, block = log)
-                } catch (e: ErrnoException) {
-                    if (e.errno != OsConstants.EBADF) Timber.w(e)
-                } catch (e: IOException) {
-                    if (!e.isEBADF) Timber.w(e)
-                } finally {
-                    it.cancel(null)
-                }
-            }
-            channel = null
         }
     }
 }

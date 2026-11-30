@@ -16,10 +16,21 @@ Android's linker from a root command. It creates:
 - stdout and stderr pipes that are drained into Timber;
 - one root command invocation that starts the daemon with the socket name.
 
-The Rust entry point accepts exactly one argument: that socket name. It connects
-back to the abstract Unix socket, splits the stream, starts a writer task for
-outbound frames, initializes the nonfatal reporter, and builds process-wide
-bookkeeping:
+The root command returns the daemon's pid without waiting for it, so the pid stays usable after the root process closes.
+Once Kotlin has submitted that command, cancelling its caller does not cancel it.
+librootkotlinx receives the command with the pipe write ends on a Binder thread and runs it later on the root process's main looper ([`RootCommandService`](https://github.com/Mygod/librootkotlinx/blob/v2.0.0-beta02/lib/src/main/java/be/mygod/librootkotlinx/impl/RootCommandService.kt#L29-L33), [`launchCancellable`](https://github.com/Mygod/librootkotlinx/blob/v2.0.0-beta02/lib/src/main/java/be/mygod/librootkotlinx/impl/RootCommandService.kt#L67-L78)).
+A remote cancel that arrives before then would skip the command, which closes those write ends only when it runs, so the pipes would stay open until the root process garbage-collected them or exited, and every later daemon start would wait on them.
+So Kotlin always lets the launch finish and installs its kill policy, and the caller's cancellation takes effect at the next suspension point, such as the accept.
+That path stops the launched daemon like any other failed start: the controller socket closes, the daemon fails to connect or reads EOF and exits, and the kill policy covers a daemon that does not.
+Before creating any of these, Kotlin waits for the daemon it launched before to exit.
+Otherwise the new daemon could set up the same rules, routes, NFQUEUE binding, and netd forwarding request that the old one is still tearing down, and the old teardown would remove the new state.
+A daemon has exited once both of its stdio pipes reach EOF.
+Its child processes (`iptables-restore`, `ip6tables-restore`, `ndc`, and `dumpsys`) get their own pipes or `/dev/null` for stdout and stderr, so nothing else holds the pipes.
+Kotlin waits outside its controller lock, so the old daemon's remaining output is still processed during the wait.
+The wait has no timeout: cancelling the caller is the only way out, and a daemon that does not exit is handled by the kill policy under [Shutdown And Clean](#shutdown-and-clean).
+
+The Rust entry point accepts exactly one argument: that socket name.
+It connects back to the abstract Unix socket, splits the stream, starts a writer task for outbound frames, initializes the nonfatal reporter, leads a new [process group](#process-group), takes the [single-instance guard](#single-instance-guard), and builds process-wide bookkeeping:
 
 - one NAT66 ICMP dispatcher shared by NAT66 sessions and bound to the
   app-owned NFQUEUE number `30000`;
@@ -42,10 +53,81 @@ notifications are gone. The downstream IPv4 wait, the RA loop, and routing's
 phone-address following already re-query on any event, and the neighbour
 monitor sends a replacing snapshot (see below).
 
-The daemon does not listen for arbitrary clients. The app-side controller owns
-the listening socket and accepts only a peer whose Unix socket credentials have
-`uid=0`; non-root peers are closed and the controller keeps waiting within the
-startup timeout. The daemon connects to that single controller.
+The daemon does not accept clients; its only listener is the single-instance guard below, which never accepts.
+The app-side controller owns the listening socket and accepts only a peer whose Unix socket credentials have `uid=0`; non-root peers are closed and the controller keeps waiting, without a timeout.
+The daemon connects to that single controller.
+
+### Single-Instance Guard
+
+Kotlin's wait covers only daemons that the same app process launched.
+It cannot see a daemon left running by an app process that died, which keeps tearing down after its controller vanished.
+[`control/instance.rs`](../../mobile/src/main/rust/vpnhotspotd/src/control/instance.rs) covers that case.
+
+Every daemon holds a listening abstract Unix stream socket named `be.mygod.vpnhotspot.daemon` from startup until its process exits, and never accepts on it.
+Daemons run as root in the root network namespace, which owns the abstract socket namespace they share.
+The socket is never closed explicitly, so the kernel releases the name only when the process exits, after the NFQUEUE binding and every other descriptor are gone.
+It is process state only: there is nothing for Clean to remove, and process death releases it.
+
+A daemon that finds the name bound connects to it as a waiter after it connected to its controller, and before it builds process-wide state or reads a command.
+Commands that Kotlin sends meanwhile stay queued on the control socket, and Kotlin's controller lock is not held during the wait.
+The connection succeeds at once although the holder never accepts it: Linux queues it on the listener and copies the listener's credentials for `SO_PEERCRED` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#1393), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#1774)).
+When the holder exits, the kernel removes the name and then resets every queued connection ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#520), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#665)).
+The waiter's read then fails with `ECONNRESET`, and it binds the name itself.
+While waiting, the daemon sends a structured nonfatal report (`control.instance.wait`) with the holder's pid and uid from `SO_PEERCRED`.
+The wait has no timeout, but it also ends when the controller goes away.
+While waiting, the daemon watches its control connection for the read side closing without reading it, so the commands queued there stay untouched.
+Linux reports `EPOLLRDHUP` once the controller shuts down its sending side, which is how Kotlin stops a daemon, and also `EPOLLHUP` once the controller's socket is closed, which includes the app process dying ([android-4.9-q `unix_shutdown`](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#2571), [poll](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#2656); [android-mainline `unix_shutdown`](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#3225), [poll](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#3371)).
+The daemon watches a duplicate of the descriptor, which gets its own epoll registration, so it can clear the readiness that each arriving command raises without disturbing the control loop's registration.
+When the read side closes, the daemon stops waiting and exits as on a controller EOF, before it has built any state or run any queued command.
+So a holder that never exits keeps the new daemon only until Kotlin stops it or the app process dies.
+If the watch itself cannot be set up, that is a guard failure.
+
+If the guard cannot be taken, the daemon sends a structured nonfatal report (`control.instance`), closes its controller connection the same way as at normal shutdown, including the final drain described under [Shutdown And Clean](#shutdown-and-clean), so that the report reaches the app first, and exits without building any state or running a command.
+Running without the guard would let the handoff race come back silently.
+The name is fixed, so any app could bind it, but only an app deliberately targeting this daemon would, and the report's `holder_uid` and `holder_pid` details name it.
+The guard fails when:
+
+- the holder is not uid 0, so it is not a daemon and might never exit;
+- the holder accepts the connection, which shows up as a clean EOF or data instead of `ECONNRESET`;
+- the name is bound by a socket that refuses connections twice in a row, which is not a listener; a single refusal is the holder exiting between the waiter's bind and connect, so the waiter binds again;
+- the listener's backlog is full, so the non-blocking connect fails with `EAGAIN` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#1302), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#1696));
+- creating, binding, listening on, or connecting the socket fails otherwise.
+
+The listener asks for the kernel's maximum backlog with `-1`, which Linux `__sys_listen` clamps to `net.core.somaxconn` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/socket.c#1433), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/socket.c#1968)), as Rust's `UnixListener::bind` does on Linux.
+The backlog bounds how many daemons can wait at once: each waiter keeps one slot until the holder exits.
+Kotlin runs one daemon at a time, so normally a single daemon waits, behind one left running by an app process that died.
+
+### Process Group
+
+Right after it initializes the nonfatal reporter, before it can start any child process, the daemon calls `setpgid(0, 0)` and so leads a new process group whose ID is its pid.
+Kotlin's kill policy signals that whole group, so a child stuck in teardown, such as `iptables-restore -w` waiting for the xtables lock or `ndc` waiting for netd, dies with the daemon.
+Otherwise the child would survive as an orphan that holds neither the daemon's stdio pipes nor the guard, and could still apply its old rule deletion or `ndc ipfwd disable` after the next daemon or Clean started.
+
+The children stay in the group:
+
+- Tokio's `Command` wraps Rust's, which sets a process group only when asked, and the daemon never asks;
+- the AOSP sources of `iptables-restore` and `ip6tables-restore` (`external/iptables` at android-10.0.0_r1 and android-17.0.0_r1), `ndc` (`system/netd` `server/ndc.cpp`), and `dumpsys` (`frameworks/native` `cmds/dumpsys`, both at android-17.0.0_r1) call neither `setsid` nor `setpgid`.
+
+Every member of the group dies from `SIGTERM`.
+ART blocks only `SIGPIPE`, `SIGQUIT`, and `SIGUSR1` in the root process ([android-10.0.0_r1](https://android.googlesource.com/platform/art/+/android-10.0.0_r1/runtime/runtime.cc#2024), [android-17.0.0_r1](https://android.googlesource.com/platform/art/+/android-17.0.0_r1/runtime/runtime.cc#2684)), the daemon inherits that mask, and Rust's `Command` keeps it for children and resets only `SIGPIPE` to its default.
+Neither the daemon nor its children change how `SIGTERM` is handled: `iptables` and `dumpsys` set only `SIGPIPE` to ignored ([iptables](https://android.googlesource.com/platform/external/iptables/+/android-17.0.0_r1/iptables/iptables-standalone.c#49), [dumpsys](https://android.googlesource.com/platform/frameworks/native/+/android-17.0.0_r1/cmds/dumpsys/main.cpp#32)), and `ndc` sets nothing.
+A child that ignored `SIGTERM` would outlive a daemon that `SIGTERM` ended, because the daemon's exit ends the kill policy before its `SIGKILL` step.
+
+The root command signals `-pid` only after the `/proc/<pid>/cmdline` check has confirmed that `pid` is the live daemon.
+Linux keeps a pid allocated while any process still uses it as a process group ID ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/kernel/pid.c#412), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/kernel/pid.c#415)), so group `pid` can then only be the daemon's own.
+
+The group is process state only: it disappears with its last member, so normal stop, Clean, and process death have nothing to undo.
+AOSP lets every SELinux domain call `setpgid` on itself ([android-10.0.0_r1](https://android.googlesource.com/platform/system/sepolicy/+/android-10.0.0_r1/public/domain.te#18), [android-17.0.0_r1](https://android.googlesource.com/platform/system/sepolicy/+/android-17.0.0_r1/private/domain.te#23)).
+This has not been checked against the policy of each root solution, whose domain runs the daemon.
+With `(0, 0)`, the kernel fails only for a session leader, with `EPERM` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/kernel/sys.c#967), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/kernel/sys.c#1160)), and the daemon is not one, because Android's `ProcessBuilder` does not call `setsid`.
+If the call fails anyway, the daemon sends a structured nonfatal report (`control.setpgid`) and runs on.
+The group then does not exist, `kill(-pid)` fails with `ESRCH` ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/kernel/signal.c#1341), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/kernel/signal.c#1430)), and the root command signals the daemon's pid alone, as it did before the group existed.
+
+Leaving the root process's group changes only which group-wide signals reach the daemon.
+librootkotlinx sends none: it signals the root process by pid and ends it with `exitProcess`, so the daemon still outlives the root process.
+Android's `killProcessGroup`, which ends an app's processes, signals the app's own process group and every group led by a process in the app's cgroup ([android-10.0.0_r1](https://android.googlesource.com/platform/system/core/+/android-10.0.0_r1/libprocessgroup/processgroup.cpp#277), [android-17.0.0_r1](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r1/libprocessgroup/processgroup.cpp#491)).
+A daemon in the app's cgroup is still ended that way.
+A daemon outside that cgroup but in the app's process group, which happens only if the root shell stayed in that group, used to be ended with the app and now outlives it, so it tears down after it reads EOF like any other orphan.
 
 ## Calls
 
@@ -235,6 +317,27 @@ withdraw-cleanup, clears the IPsec aggregate, removes process-wide IPv6 NAT
 firewall base state, drops the writer, and exits. Exiting also drops the NAT66
 UDP reply-socket registry and closes any remaining file descriptors; the
 registry creates no persistent routing or firewall state for Clean to remove.
+
+Every daemon exit, including the early exits for a guard failure and for a controller that went away during the guard wait, ends the same way.
+The daemon flushes its reports, lets the writer shut down the write side of the control connection, and then reads and discards the controller's remaining input until the controller closes its side.
+Releasing a Unix stream socket that still holds unread input makes Linux reset its peer ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#552), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#708)), and the app's reader could then drop frames that it has not decoded yet.
+That matters most for a guard failure, which happens while Kotlin's first command is still queued.
+Kotlin closes its side as soon as it reads the daemon's EOF, in the reader below, so this wait is short; a reset or a dead app process ends it too.
+A failing read other than a reset is reported as `control.drain`, which then goes to stderr because the writer is already gone.
+
+Kotlin stops the daemon when its last call closes or when the connection fails.
+It only shuts down the write side of the control connection, which the daemon reads as EOF, and keeps reading frames until the daemon closes its side, so the nonfatal reports of the daemon's teardown reach the app.
+The daemon closes its side when its writer task ends, after teardown and the final report flush.
+Frames for calls that Kotlin already completed are logged and dropped; call IDs are never reused, so they cannot reach a later daemon's calls.
+It keeps logging the daemon's stdout and stderr until both pipes reach EOF, which is how it knows the daemon exited.
+Process death gives the same EOF.
+If the daemon has not exited 10 seconds after Kotlin shut down its side of the connection, Kotlin applies the launched-child cleanup policy that [`RootManager`](../../mobile/src/main/java/be/mygod/vpnhotspot/root/RootManager.kt) also applies to its root process: it sends `SIGTERM`, and if the daemon still has not exited 5 seconds later, `SIGKILL`.
+Each signal goes through a root command that first checks that `/proc/<pid>/cmdline` still contains the socket name of that launch, which is unique, so a process that reused the pid is never signalled.
+The root command then signals the daemon's [process group](#process-group), so its children get the same signal.
+The daemon installs no `SIGTERM` handler, so either signal ends it at once.
+A daemon killed mid-teardown leaves what it had not removed yet, exactly as process death does, and Clean then removes what it can reconstruct.
+Kotlin shows each signal it sends as a warning that suggests Clean, and shows a failed root command the same way.
+If the daemon cannot be killed, the next daemon start keeps waiting until its caller is cancelled.
 
 `CleanRoutingCommand` is stronger than normal shutdown. It:
 
