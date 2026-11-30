@@ -20,7 +20,6 @@ import be.mygod.librootkotlinx.RootCommand
 import be.mygod.vpnhotspot.net.wifi.WifiP2pManagerHelper.requestDeviceAddress
 import be.mygod.vpnhotspot.net.wifi.WifiP2pManagerHelper.requestPersistentGroupInfo
 import be.mygod.vpnhotspot.net.wifi.WifiP2pManagerHelper.setVendorElements
-import be.mygod.vpnhotspot.util.ConstantLookup
 import be.mygod.vpnhotspot.util.CrashlyticsKeyProvider
 import be.mygod.vpnhotspot.util.Services
 import be.mygod.vpnhotspot.util.getRootCause
@@ -174,13 +173,6 @@ object RepeaterCommands {
     }
 
     /**
-     * Read through [ConstantLookup.lookup] rather than `invoke`, whose localized fallback for an unknown code needs the
-     * app context that the root process running [aidlCall] never sets up. Compiled code only inlines the generated
-     * constants, so `app.keep` keeps them for this reflection in release builds.
-     */
-    private val supplicantStatusLookup = ConstantLookup("FAILURE_") { SupplicantStatusCode::class.java }
-
-    /**
      * wpa_supplicant's AIDL HAL reports many failed statuses, a failed group addition included, as a service-specific
      * error without a message, which would leave the user an empty one, so this names the operation and the status
      * instead. The status code is kept for classification, and the original exception as the cause.
@@ -196,8 +188,24 @@ object RepeaterCommands {
     private inline fun <T> aidlCall(operation: String, block: () -> T) = try {
         block()
     } catch (e: ServiceSpecificException) {
-        throw ServiceSpecificException(e.errorCode, "P2P supplicant AIDL $operation failed: " +
-                (supplicantStatusLookup.lookup[e.errorCode] ?: e.errorCode) +
+        val status = when (e.errorCode) {
+            SupplicantStatusCode.FAILURE_UNKNOWN -> "FAILURE_UNKNOWN"
+            SupplicantStatusCode.FAILURE_ARGS_INVALID -> "FAILURE_ARGS_INVALID"
+            SupplicantStatusCode.FAILURE_IFACE_INVALID -> "FAILURE_IFACE_INVALID"
+            SupplicantStatusCode.FAILURE_IFACE_UNKNOWN -> "FAILURE_IFACE_UNKNOWN"
+            SupplicantStatusCode.FAILURE_IFACE_EXISTS -> "FAILURE_IFACE_EXISTS"
+            SupplicantStatusCode.FAILURE_IFACE_DISABLED -> "FAILURE_IFACE_DISABLED"
+            SupplicantStatusCode.FAILURE_IFACE_NOT_DISCONNECTED -> "FAILURE_IFACE_NOT_DISCONNECTED"
+            SupplicantStatusCode.FAILURE_NETWORK_INVALID -> "FAILURE_NETWORK_INVALID"
+            SupplicantStatusCode.FAILURE_NETWORK_UNKNOWN -> "FAILURE_NETWORK_UNKNOWN"
+            SupplicantStatusCode.FAILURE_UNSUPPORTED -> "FAILURE_UNSUPPORTED"
+            SupplicantStatusCode.FAILURE_ONGOING_REQUEST -> "FAILURE_ONGOING_REQUEST"
+            SupplicantStatusCode.FAILURE_DATA_NOT_AVAILABLE -> "FAILURE_DATA_NOT_AVAILABLE"
+            SupplicantStatusCode.FAILURE_RTT_CONTROLLER_INVALID -> "FAILURE_RTT_CONTROLLER_INVALID"
+            SupplicantStatusCode.FAILURE_OP_NOT_AVAILABLE -> "FAILURE_OP_NOT_AVAILABLE"
+            else -> e.errorCode.toString()
+        }
+        throw ServiceSpecificException(e.errorCode, "P2P supplicant AIDL $operation failed: $status" +
                 if (e.message.isNullOrEmpty()) "" else " (${e.message})").apply { initCause(e) }
     }
 
