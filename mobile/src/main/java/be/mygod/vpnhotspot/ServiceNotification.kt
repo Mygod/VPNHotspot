@@ -54,11 +54,19 @@ object ServiceNotification {
         }
     }
 
-    fun startForeground(service: Service, deviceCounts: Map<String, Int> = emptyMap(),
-                        inactive: List<String> = emptyList(), isStart: Boolean = deviceCounts.isEmpty()) {
+    /**
+     * Put [service] in the foreground with its part of the shared notification: [deviceCounts] and [inactive] replace
+     * that part, while omitting [deviceCounts] re-posts the part [service] posted last (an empty one before it has
+     * posted any, or once [stopForeground] dropped it). A start that only claims the foreground slot therefore keeps
+     * the counts on display, which the notification collector posts again only once they change.
+     */
+    fun startForeground(service: Service, deviceCounts: Map<String, Int>? = null,
+                        inactive: List<String> = emptyList(), isStart: Boolean = deviceCounts.isNullOrEmpty()) {
         synchronized(this) {
-            deviceCountsMap[service] = deviceCounts
-            if (inactive.isEmpty()) inactiveMap.remove(service) else inactiveMap[service] = inactive
+            if (deviceCounts == null) deviceCountsMap.putIfAbsent(service, emptyMap()) else {
+                deviceCountsMap[service] = deviceCounts
+                if (inactive.isEmpty()) inactiveMap.remove(service) else inactiveMap[service] = inactive
+            }
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
                     service.startForeground(NOTIFICATION_ID, buildNotification(service),
