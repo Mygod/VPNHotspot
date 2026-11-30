@@ -355,13 +355,28 @@ class RepeaterService : Service(), CoroutineScope {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         launch { BootReceiver.startIfEnabled() }
         lastStartId = startId
-        if (channel == null) return START_NOT_STICKY.also { stopSelf() }
-        if (destroyed || live) return START_NOT_STICKY
-        // claim the foreground slot synchronously: startForegroundService requires startForeground() promptly, and a
-        // previous lifespan may still be tearing down. Re-show the current group so a duplicate start — which
-        // startSession() coalesces — doesn't blank the active interface/client count from the shared notification
-        // until the next P2P broadcast. startSession() then launches (or coalesces into) the lifespan.
+        // ActivityThread forgets a service before its onDestroy and delivers no start to one it forgot, so this only
+        // keeps a destroyed service from posting the shared notification again, which would outlive it
+        // https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/app/ActivityThread.java#4078
+        // https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/app/ActivityThread.java#4112
+        // https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/core/java/android/app/ActivityThread.java#5804
+        // https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/core/java/android/app/ActivityThread.java#5840
+        if (destroyed) return START_NOT_STICKY
+        // claim the foreground slot synchronously, before any other return: startForegroundService requires
+        // startForeground() promptly, even from a start that stops right away, and a previous lifespan may still be
+        // tearing down. Re-show the current group so a duplicate start — which the live check below coalesces —
+        // doesn't blank the active interface/client count from the shared notification until the next P2P broadcast.
+        // A start that gets past both checks then launches the lifespan.
         showNotification(group.value)
+        if (channel == null) {
+            dismissIfApplicable()
+            SmartSnackbar.make(R.string.repeater_failure_disconnected).show()
+            // give the slot back right away, as stopSelf() leaves the service up while it is still bound
+            ServiceNotification.stopForeground(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (live) return START_NOT_STICKY
         val predecessor = session
         val job = launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext.job
