@@ -17,7 +17,8 @@ use crate::report::{ControllerSender, ControllerSenderExt};
 use crate::{netlink, report};
 use vpnhotspotd::shared::proto::daemon::{self, NeighbourState};
 use vpnhotspotd::shared::protocol::{
-    daemon_error_report_with_details, neighbour_monitor_update_frame, IoResultReportExt,
+    daemon_error_report_with_details, neighbour_monitor_update_frame, IoErrorReportExt,
+    IoResultReportExt,
 };
 
 const KNOWN_NEIGHBOUR_STATE_BITS: u16 = libc::NUD_INCOMPLETE
@@ -64,19 +65,22 @@ pub(crate) async fn run(
         netlink::RequestConnection::new().with_report_context("neighbour.request.netlink")?;
     let (mut topology, neighbours) = read_snapshot(&mut request, call_id).await?;
     send_replacement(&sender, call_id, neighbours, &topology)?;
-    // Set by an event overrun until a replacement subscription and a fresh dump both succeed.
+    // Set by an event overrun or the end of the event stream until a replacement subscription and
+    // a fresh dump both succeed.
     let mut resync_pending = false;
     // Whether the pending resync already reported a failure; retries after each event would
     // otherwise report a persistent failure once per neighbour event.
     let mut resync_reported = false;
+    // Set when the event stream ended, which leaves no old subscription to keep feeding deltas.
+    let mut stream_closed = false;
 
     loop {
         if resync_pending {
             // The kernel reports ENOBUFS before notifications already queued on the old socket,
             // and those are older than any new dump, so the replacement subscription is opened
-            // before the dump and both are committed together. On failure the old subscription
-            // keeps feeding deltas and the resync is retried after the next event, because ending
-            // the call would freeze the app's view.
+            // before the dump and both are committed together. On failure after an overrun the old
+            // subscription keeps feeding deltas and the resync is retried after the next event,
+            // because ending the call would freeze the app's view.
             let staged = async {
                 let replacement = netlink::EventConnection::new(&EVENT_GROUPS)
                     .with_report_context("neighbour.events.resubscribe")?;
@@ -90,7 +94,12 @@ pub(crate) async fn run(
                     topology = next;
                     resync_pending = false;
                     resync_reported = false;
+                    stream_closed = false;
                 }
+                // A closed stream leaves no subscription to feed deltas or to deliver the event a
+                // retry would wait for, so the call ends instead of keeping a view that can only go
+                // stale.
+                Err(e) if stream_closed => return Err(e.with_report_context("neighbour.resync")),
                 Err(e) if !resync_reported => {
                     report::io("neighbour.resync", e);
                     resync_reported = true;
@@ -101,7 +110,23 @@ pub(crate) async fn run(
         }
         let message = select! {
             _ = cancel.cancelled() => return Ok(()),
-            event = events.next() => event.with_report_context("neighbour.events")?,
+            event = events.next() => match event {
+                Ok(message) => message,
+                // `next` fails only when the stream ends, and netlink-proto ends it and closes the
+                // socket on any receive error except ENOBUFS
+                // (https://github.com/rust-netlink/netlink-proto/blob/v0.14.1/src/framed.rs#L89-L103).
+                // On this listen-only socket such an error can only be one the kernel set on every
+                // listener after failing to build a notification for these groups
+                // (https://android.googlesource.com/kernel/common/+/android14-6.1-2024-07_r3/net/netlink/af_netlink.c#1570),
+                // so notifications were lost as in an overrun. A new socket starts without the
+                // error, and neither opening it nor dumping raises a notification, so a new
+                // subscription's stream ends again only after another notification was lost.
+                Err(_) => {
+                    resync_pending = true;
+                    stream_closed = true;
+                    continue;
+                }
+            },
         };
         match message {
             netlink::Event::Overrun => resync_pending = true,
@@ -135,8 +160,8 @@ pub(crate) async fn run(
 }
 
 /// Reads a full neighbour dump and bridge topology. The monitor takes one when it starts and
-/// another after an event overrun, because events lost on a full receive buffer may include
-/// deletes.
+/// another after an event overrun or the end of the event stream, because events lost on a full
+/// receive buffer or a failed notification may include deletes.
 async fn read_snapshot(
     request: &mut netlink::RequestConnection,
     call_id: u64,
