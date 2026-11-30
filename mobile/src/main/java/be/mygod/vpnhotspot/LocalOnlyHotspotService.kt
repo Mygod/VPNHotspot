@@ -151,9 +151,23 @@ class LocalOnlyHotspotService : NetlinkNeighbourMonitoringService() {
                                 // attempt to update again
                                 registerReceiver(null, IntentFilter(WifiApManager.WIFI_AP_STATE_CHANGED_ACTION))
                                     ?.let(this@LocalOnlyHotspotService::updateState)
+                                // No AP state since the lifespan began means a hotspot already up for another app:
+                                // a request joining a running local-only hotspot gets onStarted right away, with no
+                                // AP state change, and on Android 12L+ current Wi-Fi modules no longer send the state
+                                // broadcast sticky, so neither the receiver nor the re-read above sees one. Adopt
+                                // it: a request whose AP fails gets onFailed instead, only a request without a
+                                // custom configuration (the last backend, from this process) can join, and closing
+                                // that one drops just our request.
+                                // https://android.googlesource.com/platform/frameworks/opt/net/wifi/+/android-10.0.0_r1/service/java/com/android/server/wifi/WifiServiceImpl.java#1449
+                                // https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/WifiServiceImpl.java#3080
+                                // https://android.googlesource.com/platform/packages/modules/Wifi/+/android-13.0.0_r1/service/java/com/android/server/wifi/SoftApManager.java#636
+                                // https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/SoftApManager.java#833
+                                // https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/WifiServiceImpl.java#3211
+                                // https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/WifiServiceImpl.java#3058
+                                // https://android.googlesource.com/platform/packages/modules/Wifi/+/android-17.0.0_r1/service/java/com/android/server/wifi/WifiServiceImpl.java#3143
                                 val state = lastState
-                                if (state?.first != WifiApManager.WIFI_AP_STATE_ENABLED) {
-                                    failure = StartFailure(if (state?.first == WifiApManager.WIFI_AP_STATE_FAILED) {
+                                if (state != null && state.first != WifiApManager.WIFI_AP_STATE_ENABLED) {
+                                    failure = StartFailure(if (state.first == WifiApManager.WIFI_AP_STATE_FAILED) {
                                         getString(R.string.tethering_temp_hotspot_failure,
                                             softApStartFailureLabel(this@LocalOnlyHotspotService, state.third))
                                     } else null)
@@ -366,6 +380,8 @@ class LocalOnlyHotspotService : NetlinkNeighbourMonitoringService() {
      * receiver and the routing outright without any locking of its own.
      */
     private suspend fun runLifespan() {
+        // a state left by an earlier lifespan would pass for this one's: no state at all is what marks an adoption
+        lastState = null
         registerReceiver(receiver, IntentFilter(WifiApManager.WIFI_AP_STATE_CHANGED_ACTION))?.let(this::updateState)
         receiverRegistered = true
         try {
