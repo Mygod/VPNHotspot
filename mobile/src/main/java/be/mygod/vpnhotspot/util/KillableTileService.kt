@@ -55,14 +55,32 @@ abstract class KillableTileService : TileService() {
      * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/os/Parcel.java#2074
      * SystemUI catches it since API 31:
      * https://android.googlesource.com/platform/frameworks/base/+/android-12.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileLifecycleManager.java#209
+     * SystemUI throws before it applies the new state, and one retry gets through.
+     * `setBindAllowed` records the new allowance and `unbindService` clears `mBound` before the throwing call, so the
+     * retried recalculation returns early for that tile instead of unbinding it again.
+     * Besides applying the state, the retry only overwrites the first attempt's update time and finishes the
+     * recalculation that the throw cut short, since these tiles are not active tiles:
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServices.java#191
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#154
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#168
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#202
+     * https://android.googlesource.com/platform/frameworks/base/+/android-11.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#173
+     * https://android.googlesource.com/platform/frameworks/base/+/android-11.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#207
+     * If the retry fails too, another tile service over the limit also had a stale binding.
+     * That state is lost, but every tile repaints on its next state change and on [onStartListening].
      * Below API 31, this is that known AOSP bug, so it is absorbed silently.
-     * From API 31 it is unexpected, such as from a SystemUI that lacks that fix, so it is reported instead of crashing.
-     * The state in that update is lost, but every tile repaints on its next state change and on [onStartListening].
+     * From API 31 it is unexpected, such as from a SystemUI that lacks that fix, so it is reported instead of crashing,
+     * with any retry failure attached.
      */
     protected fun Tile.updateTileCompat() {
         try {
             updateTile()
         } catch (e: IllegalArgumentException) {
+            try {
+                updateTile()
+            } catch (retry: IllegalArgumentException) {
+                e.addSuppressed(retry)
+            }
             if (Build.VERSION.SDK_INT >= 31) Timber.w(e)
         }
     }
