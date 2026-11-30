@@ -49,6 +49,7 @@ import be.mygod.vpnhotspot.util.TileServiceDismissHandle
 import be.mygod.vpnhotspot.util.UnblockCentral
 import be.mygod.vpnhotspot.util.broadcastReceiver
 import be.mygod.vpnhotspot.util.ensureReceiverUnregistered
+import be.mygod.vpnhotspot.util.findCause
 import be.mygod.vpnhotspot.util.getRootCause
 import be.mygod.vpnhotspot.util.intentFilter
 import be.mygod.vpnhotspot.util.readableMessage
@@ -753,7 +754,7 @@ class RepeaterService : Service(), CoroutineScope {
                         val rootCause = e.getRootCause()
                         val expected = rootCause is SupplicantP2pIface.Hidl12UnsupportedException ||
                                 rootCause is SupplicantP2pIface.P2pInterfaceUnavailableException
-                        val addGroupFailure = e.cause as? RepeaterCommands.AddGroupException
+                        val addGroupFailure = e.findCause<RepeaterCommands.AddGroupException>()
                         try {
                             createFrameworkGroup(channel, null) // possibly HIDL <1.2, start default group instead
                         } catch (fallback: StartFailure) {

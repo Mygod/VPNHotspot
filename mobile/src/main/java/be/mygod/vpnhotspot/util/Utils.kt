@@ -50,6 +50,12 @@ tailrec fun Throwable.getRootCause(): Throwable {
     if (this is InvocationTargetException || this is RemoteException) return (cause ?: return this).getRootCause()
     return this
 }
+/**
+ * This throwable or the first of its causes that is a [T], however deeply wrappers bury it, such as librootkotlinx's
+ * `RemoteException` around a root command's failure and the copies that coroutine stack-trace recovery adds on top.
+ */
+inline fun <reified T : Any> Throwable.findCause() =
+    generateSequence(this) { it.cause }.firstNotNullOfOrNull { it as? T }
 val Throwable.readableMessage: String get() = getRootCause().run { localizedMessage ?: javaClass.name }
 
 fun String.toRegionalIndicatorFlagOrNull(): String? {
