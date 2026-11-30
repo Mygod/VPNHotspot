@@ -17,6 +17,11 @@ Android's linker from a root command. It creates:
 - one root command invocation that starts the daemon with the socket name.
 
 The root command returns the daemon's pid without waiting for it, so the pid stays usable after the root process closes.
+Once Kotlin has submitted that command, cancelling its caller does not cancel it.
+librootkotlinx receives the command with the pipe write ends on a Binder thread and runs it later on the root process's main looper ([`RootCommandService`](https://github.com/Mygod/librootkotlinx/blob/v2.0.0-beta02/lib/src/main/java/be/mygod/librootkotlinx/impl/RootCommandService.kt#L29-L33), [`launchCancellable`](https://github.com/Mygod/librootkotlinx/blob/v2.0.0-beta02/lib/src/main/java/be/mygod/librootkotlinx/impl/RootCommandService.kt#L67-L78)).
+A remote cancel that arrives before then would skip the command, which closes those write ends only when it runs, so the pipes would stay open until the root process garbage-collected them or exited, and every later daemon start would wait on them.
+So Kotlin always lets the launch finish and installs its kill policy, and the caller's cancellation takes effect at the next suspension point, such as the accept.
+That path stops the launched daemon like any other failed start: the controller socket closes, the daemon fails to connect or reads EOF and exits, and the kill policy covers a daemon that does not.
 Before creating any of these, Kotlin waits for the daemon it launched before to exit.
 Otherwise the new daemon could set up the same rules, routes, NFQUEUE binding, and netd forwarding request that the old one is still tearing down, and the old teardown would remove the new state.
 A daemon has exited once both of its stdio pipes reach EOF.

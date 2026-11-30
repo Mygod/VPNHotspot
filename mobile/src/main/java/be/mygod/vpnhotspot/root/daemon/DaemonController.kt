@@ -161,9 +161,21 @@ object DaemonController {
                 exit.complete()
             }
             ALocalServerSocket(LocalServerSocket(socketName), Services.mainHandler).use { serverSocket ->
-                val pid = RootManager.use { server ->
+                RootManager.use { server ->
                     try {
-                        server.execute(RunDaemon(command, socketName, stdout!!, stderr!!)).value
+                        // A root-side job cancelled before it starts never runs RunDaemon, which then keeps the pipe
+                        // write ends open until the root process garbage-collects them or exits, and daemonExit waits
+                        // for them. So a submitted launch always completes and gets its reaper; cancellation takes
+                        // effect after.
+                        withContext(NonCancellable) {
+                            val pid = server.execute(RunDaemon(command, socketName, stdout!!, stderr!!)).value
+                            daemonReaper = logScope.launch(start = CoroutineStart.LAZY) {
+                                RootManager.reapLaunchedChild(
+                                    { exit.join() },
+                                    { killDaemon(pid, socketName, OsConstants.SIGTERM) },
+                                ) { killDaemon(pid, socketName, OsConstants.SIGKILL) }
+                            }
+                        }
                     } finally {
                         try {
                             stdout?.close()
@@ -174,12 +186,6 @@ object DaemonController {
                         stdout = null
                         stderr = null
                     }
-                }
-                daemonReaper = logScope.launch(start = CoroutineStart.LAZY) {
-                    RootManager.reapLaunchedChild(
-                        { exit.join() },
-                        { killDaemon(pid, socketName, OsConstants.SIGTERM) },
-                    ) { killDaemon(pid, socketName, OsConstants.SIGKILL) }
                 }
                 var acceptedDaemon: ALocalSocket? = null
                 while (acceptedDaemon == null) {
