@@ -1,6 +1,7 @@
 package be.mygod.vpnhotspot.util
 
 import android.annotation.SuppressLint
+import android.net.ConnectivityManager
 import android.net.MacAddress
 import android.net.TetheringManager
 import android.net.wifi.SoftApCapability
@@ -64,6 +65,11 @@ object UnblockCentral {
     val WifiManager_mService by lazy {
         init
         WifiManager::class.java.getDeclaredField("mService").apply { isAccessible = true }
+    }
+
+    val ConnectivityManager_mContext by lazy {
+        init
+        ConnectivityManager::class.java.getDeclaredField("mContext").apply { isAccessible = true }
     }
 
     /**
