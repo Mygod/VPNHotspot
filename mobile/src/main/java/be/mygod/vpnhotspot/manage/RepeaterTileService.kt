@@ -83,7 +83,7 @@ class RepeaterTileService : KillableTileService() {
                 label = getText(R.string.title_repeater)
             }
             icon = tile
-            updateTile()
+            updateTileCompat()
         }
     }
 }
