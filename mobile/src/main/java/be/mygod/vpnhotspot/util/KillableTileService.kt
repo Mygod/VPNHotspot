@@ -8,10 +8,12 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.view.View
 import android.view.WindowManager
 import androidx.core.view.doOnPreDraw
+import timber.log.Timber
 import java.lang.ref.WeakReference
 
 abstract class KillableTileService : TileService() {
@@ -30,6 +32,39 @@ abstract class KillableTileService : TileService() {
     } catch (e: RuntimeException) {
         if (e.cause !is DeadObjectException) throw e
         null
+    }
+
+    /**
+     * [Tile.updateTile] catches only [android.os.RemoteException]:
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/service/quicksettings/Tile.java#198
+     * Before API 31, SystemUI's `TileServices.updateQsTile` calls `TileServiceManager.setLastUpdate` before applying
+     * the new state. That recalculates the bind allowance, and `setBindAllowed(false)` unbinds every tile service over
+     * the limit through `TileLifecycleManager.setBindService(false)`, which calls `Context.unbindService` unguarded:
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServices.java#179
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#152
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServices.java#119
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#167
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileServiceManager.java#197
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileLifecycleManager.java#173
+     * https://android.googlesource.com/platform/frameworks/base/+/android-11.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileLifecycleManager.java#202
+     * If that binding is no longer registered, `LoadedApk` throws `IllegalArgumentException("Service not registered")`,
+     * which Binder parcels back to this caller:
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/app/LoadedApk.java#1751
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/os/Binder.java#1039
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/os/Parcel.java#1879
+     * https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/os/Parcel.java#2074
+     * SystemUI catches it since API 31:
+     * https://android.googlesource.com/platform/frameworks/base/+/android-12.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/external/TileLifecycleManager.java#209
+     * Below API 31, this is that known AOSP bug, so it is absorbed silently.
+     * From API 31 it is unexpected, such as from a SystemUI that lacks that fix, so it is reported instead of crashing.
+     * The state in that update is lost, but every tile repaints on its next state change and on [onStartListening].
+     */
+    protected fun Tile.updateTileCompat() {
+        try {
+            updateTile()
+        } catch (e: IllegalArgumentException) {
+            if (Build.VERSION.SDK_INT >= 31) Timber.w(e)
+        }
     }
 
     protected fun runActivity(intent: Intent) {

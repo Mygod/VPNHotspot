@@ -56,7 +56,7 @@ class LocalOnlyHotspotTileService : NetlinkNeighbourMonitoringTileService() {
                 label = binder.configuration.value?.ssid?.toString() ?: getText(R.string.tethering_temp_hotspot)
                 subtitleDevices { it == iface }
             }
-            updateTile()
+            updateTileCompat()
         }
     }
 

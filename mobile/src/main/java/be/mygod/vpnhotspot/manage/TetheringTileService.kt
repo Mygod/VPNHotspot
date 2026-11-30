@@ -86,7 +86,7 @@ sealed class TetheringTileService : NetlinkNeighbourMonitoringTileService() {
             when {
                 interested == null -> {
                     label = getText(labelString)
-                    updateTile()
+                    updateTileCompat()
                     return
                 }
                 interested.isEmpty() -> {
@@ -101,7 +101,7 @@ sealed class TetheringTileService : NetlinkNeighbourMonitoringTileService() {
                 }
             }
             label = getText(labelString)
-            updateTile()
+            updateTileCompat()
         }
     }
 
@@ -216,7 +216,7 @@ sealed class TetheringTileService : NetlinkNeighbourMonitoringTileService() {
                     }
                 }
                 label = getText(labelString)
-                updateTile()
+                updateTileCompat()
             }
         }
 
