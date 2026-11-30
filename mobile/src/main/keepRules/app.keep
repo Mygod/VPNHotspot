@@ -22,6 +22,11 @@
     boolean getRECOVER_STACK_TRACES() return true;
 }
 
+# RepeaterCommands names AIDL supplicant statuses by reflecting on these fields, which compiled code only inlines
+-keepclassmembers class android.hardware.wifi.supplicant.SupplicantStatusCode {
+    public static final int FAILURE_*;
+}
+
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
