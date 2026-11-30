@@ -2,10 +2,10 @@
 //!
 //! A daemon that sets up routing while another daemon tears down the same state loses identical rules, routes, and
 //! process-wide resources such as NFQUEUE `30000` to the other daemon's teardown. Kotlin starts a daemon only after
-//! the previous one it launched exited, but it cannot see a daemon left running by an app process that died, nor one
-//! started by another app process. Every daemon therefore holds a listening abstract Unix socket named [`GUARD_NAME`]
-//! until it exits, and a daemon that finds the name taken waits for the holder to exit before it builds any
-//! process-wide state. Daemons run as root in the root network namespace, which owns the abstract socket namespace.
+//! the previous one it launched exited, but it cannot see a daemon left running by an app process that died. Every
+//! daemon therefore holds a listening abstract Unix socket named [`GUARD_NAME`] until it exits, and a daemon that finds
+//! the name taken waits for the holder to exit before it builds any process-wide state. Daemons run as root in the
+//! root network namespace, which owns the abstract socket namespace.
 //!
 //! The holder never accepts on its listener. A waiter's connect still succeeds at once: Linux `unix_stream_connect`
 //! queues the connection on the listener, marks the waiter connected, and copies the listener's credentials for
@@ -35,7 +35,7 @@ use vpnhotspotd::shared::protocol::{
 
 use crate::report;
 
-/// Shared by every daemon, whichever app process launched it.
+/// Fixed, so that a daemon finds the guard of one left running by an app process that died.
 const GUARD_NAME: &str = "be.mygod.vpnhotspot.daemon";
 
 /// Listen backlog of the guard listener, which bounds how many daemons can wait for the holder at once.
@@ -44,18 +44,19 @@ const GUARD_NAME: &str = "be.mygod.vpnhotspot.daemon";
 /// ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/socket.c#1433),
 /// [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/socket.c#1968)),
 /// which is also what Rust's `UnixListener::bind` asks for on Linux. The listener never accepts, so each waiting
-/// daemon keeps one backlog slot until the holder exits; Kotlin runs one daemon at a time per app process, so only
-/// daemons of other app processes can be waiting. A waiter that finds the backlog full fails its non-blocking connect
-/// with `EAGAIN`
+/// daemon keeps one backlog slot until the holder exits; Kotlin runs one daemon at a time, so normally a single daemon
+/// waits, behind one left running by an app process that died. A waiter that finds the backlog full fails its
+/// non-blocking connect with `EAGAIN`
 /// ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#1302),
 /// [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#1696)),
-/// and continues without the guard after reporting it.
+/// and the daemon reports that and exits like any other guard failure.
 const GUARD_BACKLOG: i32 = -1;
 
 /// Waits until no other daemon holds the guard, then holds it until this process exits.
 ///
-/// An error means the guard could not be held, for example because a non-root process owns the name, which could
-/// otherwise block every daemon forever.
+/// An error means the guard could not be held, for example because a non-root process owns the name, and the daemon
+/// then exits: running without the guard would let the handoff race come back silently. The name is fixed, so any app
+/// could bind it, but only one deliberately targeting this daemon would, and the report names its uid and pid.
 pub(super) async fn acquire() -> io::Result<()> {
     let address = SockAddr::unix(OsStr::from_bytes(format!("\0{GUARD_NAME}").as_bytes()))
         .with_report_context("control.instance.address")?;

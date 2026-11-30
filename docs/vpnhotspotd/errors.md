@@ -85,6 +85,7 @@ second instead of reopening with another immediate report. If a category goes
 quiet for a full window, the pending batch closes and the next report is again
 emitted immediately.
 Daemon shutdown flushes pending summaries before the control writer is closed.
+A daemon that cannot take its [single-instance guard](lifecycle.md#single-instance-guard) exits through the same flush, so its `control.instance` report reaches the app before the connection closes.
 On a normal stop, Kotlin shuts down only its write side of the control connection and keeps reading until the daemon closes its side, so reports raised during teardown reach the app as nonfatal frames (see [Lifecycle](lifecycle.md#shutdown-and-clean)).
 Delivery is best-effort only when the connection closed outright: the app process died, or Kotlin's reader failed on a malformed frame or a read error and closed it.
 If an emitted nonfatal cannot be written to the control socket, the daemon writes the report to stderr.

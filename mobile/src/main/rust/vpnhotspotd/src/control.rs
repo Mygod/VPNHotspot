@@ -6,7 +6,7 @@ use std::sync::Arc;
 use prost::Message;
 use tokio::select;
 use tokio::sync::Mutex;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::report::{ControllerSender, ControllerSenderExt};
@@ -36,10 +36,12 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
     let (mut controller_read, controller_write) = controller.into_split();
     let (sender, writer) = spawn_writer(controller_write);
     report::init(sender.clone())?;
-    // Commands wait in the control socket meanwhile. Without the guard the daemon still runs, as it did before the
-    // guard existed, because refusing to start would let any process holding the name disable the app.
+    // Commands wait in the control socket meanwhile. Running without the guard would let the handoff race come back
+    // silently, so a daemon that cannot hold it exits once the controller has its report.
     if let Err(e) = instance::acquire().await {
         report::io("control.instance", e);
+        close_controller(sender, writer).await;
+        return Ok(());
     }
     let state = Arc::new(State {
         ipsec: Mutex::new(UpstreamTracker::default()),
@@ -145,12 +147,17 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
         }
     }
     state.stop(false).await;
+    close_controller(sender, writer).await;
+    Ok(())
+}
+
+/// Delivers pending reports and frames, then lets the writer shut down the controller connection's write half.
+async fn close_controller(sender: ControllerSender, writer: JoinHandle<()>) {
     report::flush().await;
     drop(sender);
     if let Err(e) = writer.await {
         report::stderr!("controller writer task failed: {e}");
     }
-    Ok(())
 }
 
 struct State {

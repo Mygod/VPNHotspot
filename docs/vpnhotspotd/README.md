@@ -11,7 +11,7 @@ IPC documentations not included and should refer to [`mobile/src/main/proto/daem
   daemon control loop, active calls, event-style (kotlin Flow) calls that
   remain active for sessions or monitors, session slots, and the neighbour
   monitor slot.
-- [`control/instance.rs`](../../mobile/src/main/rust/vpnhotspotd/src/control/instance.rs) owns the single-instance guard that keeps a daemon from overlapping one launched by another app process.
+- [`control/instance.rs`](../../mobile/src/main/rust/vpnhotspotd/src/control/instance.rs) owns the single-instance guard that keeps a daemon from overlapping one left running by an app process that died.
 - [`session.rs`](../../mobile/src/main/rust/vpnhotspotd/src/session.rs)
   composes one session for one downstream interface from DNS, optional NAT66,
   and routing runtimes.
