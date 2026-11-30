@@ -446,7 +446,7 @@ class RepeaterService : Service(), CoroutineScope {
         // service's foreground detach, and the shared notification otherwise keeps rendering the last group.
         updateGroup(null)
         // an update of the foreground slot this session claimed, never a start Android could refuse in the background
-        ServiceNotification.startForeground(this, isStart = false)
+        ServiceNotification.startForeground(this, emptyMap(), isStart = false)
         // detached from the service scope, which onDestroy may end right after this lifespan settles
         bootStarterDeletion = launch(NonCancellable) { BootReceiver.delete<RepeaterService>() }
         // Cancel last: on the main thread, Dispatchers.Main.immediate can resume the lifespan inside cancel(), running

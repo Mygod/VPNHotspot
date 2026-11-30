@@ -329,8 +329,26 @@ class LocalOnlyHotspotService : NetlinkNeighbourMonitoringService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         launch { BootReceiver.startIfEnabled() }
         lastStartId = startId
-        if (destroyed || live) return START_NOT_STICKY
-        ServiceNotification.startForeground(this)   // show invisible foreground notification to avoid being killed
+        // ActivityThread forgets a service before its onDestroy and delivers no start to one it forgot, so this only
+        // keeps a destroyed service from posting the shared notification again, which would outlive it
+        // https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/app/ActivityThread.java#4078
+        // https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/core/java/android/app/ActivityThread.java#4112
+        // https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/core/java/android/app/ActivityThread.java#5804
+        // https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/core/java/android/app/ActivityThread.java#5840
+        if (destroyed) return START_NOT_STICKY
+        // Claim the foreground slot synchronously, before the live check: startForegroundService requires
+        // startForeground() promptly, and a previous lifespan may still be tearing down. Android waives that only for a
+        // start reaching a service still in the foreground, while a background restriction demotes a running service
+        // without stopping it, so a duplicate start, which the live check below coalesces, must claim the slot too.
+        // Re-post what this service last published rather than an empty notification, so that a duplicate start
+        // doesn't blank the client count until it next changes. A start that gets past both checks then launches the
+        // lifespan.
+        // https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/services/core/java/com/android/server/am/ActiveServices.java#2790
+        // https://android.googlesource.com/platform/frameworks/base/+/android-10.0.0_r1/services/core/java/com/android/server/am/ActiveServices.java#191
+        // https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/services/core/java/com/android/server/am/ActiveServices.java#6660
+        // https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/services/core/java/com/android/server/am/ActiveServices.java#620
+        ServiceNotification.startForeground(this)
+        if (live) return START_NOT_STICKY
         val predecessor = session
         val job = launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext.job
