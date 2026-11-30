@@ -40,8 +40,17 @@ data class RunDaemon(
 }
 
 /**
- * Sends [signal] to the daemon that [RunDaemon] started as [pid], and returns whether it did.
+ * Sends [signal] to the daemon that [RunDaemon] started as [pid] and to the children in its process group, and returns
+ * whether it did.
  * [socketName] is unique per launch and is the daemon's last argument, so a process that reused the pid is left alone.
+ *
+ * The daemon leads its own process group, which its children inherit.
+ * Linux keeps a pid allocated while any process still uses it as a process group ID
+ * (android-4.9-q https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/kernel/pid.c#412, android-mainline https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/kernel/pid.c#415), so while [pid] is the live
+ * daemon, group [pid] can only be its own.
+ * If the daemon could not become a group leader, that group does not exist and `kill(-pid)` fails with `ESRCH`
+ * (android-4.9-q https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/kernel/signal.c#1341, android-mainline https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/kernel/signal.c#1430), so only the daemon is
+ * signalled.
  */
 @Parcelize
 data class KillDaemon(private val pid: Int, private val socketName: String, private val signal: Int) :
@@ -52,12 +61,14 @@ data class KillDaemon(private val pid: Int, private val socketName: String, priv
         } catch (_: FileNotFoundException) {
             return@withContext ParcelableBoolean(false)
         }
-        ParcelableBoolean(socketName in arguments && try {
-            Os.kill(pid, signal)
-            true
-        } catch (e: ErrnoException) {
-            if (e.errno != OsConstants.ESRCH) throw e
-            false
-        })
+        ParcelableBoolean(socketName in arguments && (kill(-pid) || kill(pid)))
+    }
+
+    private fun kill(target: Int) = try {
+        Os.kill(target, signal)
+        true
+    } catch (e: ErrnoException) {
+        if (e.errno != OsConstants.ESRCH) throw e
+        false
     }
 }

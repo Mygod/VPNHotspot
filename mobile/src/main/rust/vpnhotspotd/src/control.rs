@@ -36,6 +36,13 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
     let (mut controller_read, controller_write) = controller.into_split();
     let (sender, writer) = spawn_writer(controller_write);
     report::init(sender.clone())?;
+    // Lead a new process group, which children inherit, so that the controller's kill policy reaches them as well: one
+    // left running would still apply its firewall or forwarding change after the next daemon or Clean started. See
+    // docs/vpnhotspotd/lifecycle.md#process-group; a failure leaves the kill policy signalling this process alone.
+    // SAFETY: setpgid(0, 0) only moves this process into a new group that it leads.
+    if unsafe { libc::setpgid(0, 0) } != 0 {
+        report::io("control.setpgid", io::Error::last_os_error());
+    }
     // Commands wait in the control socket meanwhile. Running without the guard would let the handoff race come back
     // silently, so a daemon that cannot hold it exits once the controller has its report.
     let acquired = select! {
