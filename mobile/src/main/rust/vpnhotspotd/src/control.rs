@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use prost::Message;
+use tokio::net::unix::OwnedReadHalf;
 use tokio::select;
 use tokio::sync::Mutex;
 use tokio::task::{JoinHandle, JoinSet};
@@ -52,7 +53,7 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
             Ok(()) => {
                 // A controller EOF before any state exists, as when Kotlin stops a daemon that is still waiting.
                 report::stdout!("controller closed while waiting for the single-instance guard");
-                close_controller(sender, writer).await;
+                close_controller(sender, writer, controller_read).await;
                 return Ok(());
             }
             Err(e) => Err(e),
@@ -60,7 +61,7 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
     };
     if let Err(e) = acquired {
         report::io("control.instance", e);
-        close_controller(sender, writer).await;
+        close_controller(sender, writer, controller_read).await;
         return Ok(());
     }
     let state = Arc::new(State {
@@ -167,16 +168,33 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
         }
     }
     state.stop(false).await;
-    close_controller(sender, writer).await;
+    close_controller(sender, writer, controller_read).await;
     Ok(())
 }
 
-/// Delivers pending reports and frames, then lets the writer shut down the controller connection's write half.
-async fn close_controller(sender: ControllerSender, writer: JoinHandle<()>) {
+/// Delivers pending reports and frames, lets the writer shut down the controller connection's write half, and then
+/// discards the controller's remaining input until it closes its side.
+///
+/// Releasing a Unix stream socket that still holds unread input makes Linux reset its peer
+/// ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#552),
+/// [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#708)),
+/// and the controller's reader can then drop frames that it has not decoded yet, such as the report of a guard failure.
+/// Kotlin closes its side once it reads this side's EOF.
+async fn close_controller(
+    sender: ControllerSender,
+    writer: JoinHandle<()>,
+    mut controller: OwnedReadHalf,
+) {
     report::flush().await;
     drop(sender);
     if let Err(e) = writer.await {
         report::stderr!("controller writer task failed: {e}");
+    }
+    match tokio::io::copy(&mut controller, &mut tokio::io::sink()).await {
+        Ok(_) => {}
+        // The controller closed its socket before reading all of this side's output, so it wants nothing more.
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+        Err(e) => report::io("control.drain", e),
     }
 }
 

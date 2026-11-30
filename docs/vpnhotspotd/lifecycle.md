@@ -77,7 +77,7 @@ When the read side closes, the daemon stops waiting and exits as on a controller
 So a holder that never exits keeps the new daemon only until Kotlin stops it or the app process dies.
 If the watch itself cannot be set up, that is a guard failure.
 
-If the guard cannot be taken, the daemon sends a structured nonfatal report (`control.instance`), closes its controller connection the same way as at normal shutdown so that the report reaches the app first, and exits without building any state or running a command.
+If the guard cannot be taken, the daemon sends a structured nonfatal report (`control.instance`), closes its controller connection the same way as at normal shutdown, including the final drain described under [Shutdown And Clean](#shutdown-and-clean), so that the report reaches the app first, and exits without building any state or running a command.
 Running without the guard would let the handoff race come back silently.
 The name is fixed, so any app could bind it, but only an app deliberately targeting this daemon would, and the report's `holder_uid` and `holder_pid` details name it.
 The guard fails when:
@@ -312,6 +312,13 @@ withdraw-cleanup, clears the IPsec aggregate, removes process-wide IPv6 NAT
 firewall base state, drops the writer, and exits. Exiting also drops the NAT66
 UDP reply-socket registry and closes any remaining file descriptors; the
 registry creates no persistent routing or firewall state for Clean to remove.
+
+Every daemon exit, including the early exits for a guard failure and for a controller that went away during the guard wait, ends the same way.
+The daemon flushes its reports, lets the writer shut down the write side of the control connection, and then reads and discards the controller's remaining input until the controller closes its side.
+Releasing a Unix stream socket that still holds unread input makes Linux reset its peer ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#552), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#708)), and the app's reader could then drop frames that it has not decoded yet.
+That matters most for a guard failure, which happens while Kotlin's first command is still queued.
+Kotlin closes its side as soon as it reads the daemon's EOF, in the reader below, so this wait is short; a reset or a dead app process ends it too.
+A failing read other than a reset is reported as `control.drain`, which then goes to stderr because the writer is already gone.
 
 Kotlin stops the daemon when its last call closes or when the connection fails.
 It only shuts down the write side of the control connection, which the daemon reads as EOF, and keeps reading frames until the daemon closes its side, so the nonfatal reports of the daemon's teardown reach the app.
