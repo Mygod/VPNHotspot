@@ -10,6 +10,7 @@ compatibility or cleanup impact.
   Kotlin starts a daemon only after the previous one exited, because two daemons would remove each other's identical rules, routes, and process-wide resources (see [Lifecycle](lifecycle.md#process-startup)).
 - A daemon builds process-wide state only while it holds the [single-instance guard](lifecycle.md#single-instance-guard), so it never overlaps a daemon left running by an app process that died.
   A daemon that cannot take the guard reports it and exits.
+  A daemon still waiting for the guard exits when its controller goes away, instead of outliving it.
 - A session owns daemon runtime state for exactly one downstream interface.
 - The downstream interface is immutable for a session. Replacing a session may
   change config details, but not `SessionConfig.downstream`.

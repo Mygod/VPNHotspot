@@ -22,12 +22,14 @@
 use std::ffi::OsStr;
 use std::io;
 use std::mem;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 
 use libc::{EADDRINUSE, ECONNREFUSED};
 use socket2::{Domain, SockAddr, Socket, Type};
-use tokio::io::AsyncReadExt;
+use tokio::io::unix::AsyncFd;
+use tokio::io::{AsyncReadExt, Interest, Ready};
 use tokio::net::UnixStream;
 use vpnhotspotd::shared::protocol::{
     daemon_error_report_with_details, IoErrorReportExt, IoResultReportExt,
@@ -130,5 +132,41 @@ pub(super) async fn acquire() -> io::Result<()> {
             }
             Err(e) => return Err(e.with_report_context_details("control.instance.wait", details)),
         }
+    }
+}
+
+/// Resolves once the controller has shut down its side of the control connection or gone away, without reading the
+/// commands queued on it, so that a daemon waiting in [`acquire`] can exit like on a controller EOF.
+///
+/// Linux reports `EPOLLRDHUP` with `EPOLLIN` once the peer shut down its sending side, which is how Kotlin stops a
+/// daemon, and adds `EPOLLHUP` once the peer closed, which includes its process dying (`unix_release_sock` above)
+/// ([android-4.9-q unix_shutdown](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#2571),
+/// [poll](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#2656);
+/// [android-mainline unix_shutdown](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#3225),
+/// [poll](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#3371)).
+/// Mio counts either as read-closed. A duplicate of the descriptor gets its own epoll registration, and shares the
+/// non-blocking open file description, so clearing its readiness after each command that arrives leaves the control
+/// loop's registration untouched, and the next wait ends only on a new edge.
+pub(super) async fn controller_closed(controller: &UnixStream) -> io::Result<()> {
+    // The control loop's own registration already holds this fd number, so epoll needs a different one.
+    let duplicate = controller
+        .as_fd()
+        .try_clone_to_owned()
+        .with_report_context("control.instance.controller")?;
+    // SAFETY: the AsyncFd owns the duplicate, so it stays open and unchanged until the registration drops.
+    let controller = match unsafe { AsyncFd::register_with_interest(duplicate, Interest::READABLE) }
+    {
+        Ok(controller) => controller,
+        Err(e) => return Err(io::Error::from(e).with_report_context("control.instance.controller")),
+    };
+    loop {
+        let mut ready = controller
+            .readable()
+            .await
+            .with_report_context("control.instance.controller")?;
+        if ready.ready().is_read_closed() {
+            return Ok(());
+        }
+        ready.clear_ready_matching(Ready::READABLE);
     }
 }

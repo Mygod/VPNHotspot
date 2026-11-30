@@ -38,7 +38,20 @@ pub(crate) async fn run(socket_name: String) -> io::Result<()> {
     report::init(sender.clone())?;
     // Commands wait in the control socket meanwhile. Running without the guard would let the handoff race come back
     // silently, so a daemon that cannot hold it exits once the controller has its report.
-    if let Err(e) = instance::acquire().await {
+    let acquired = select! {
+        biased;
+        result = instance::acquire() => result,
+        result = instance::controller_closed(controller_read.as_ref()) => match result {
+            Ok(()) => {
+                // A controller EOF before any state exists, as when Kotlin stops a daemon that is still waiting.
+                report::stdout!("controller closed while waiting for the single-instance guard");
+                close_controller(sender, writer).await;
+                return Ok(());
+            }
+            Err(e) => Err(e),
+        },
+    };
+    if let Err(e) = acquired {
         report::io("control.instance", e);
         close_controller(sender, writer).await;
         return Ok(());

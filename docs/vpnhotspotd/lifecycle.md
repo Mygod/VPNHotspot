@@ -69,8 +69,13 @@ The connection succeeds at once although the holder never accepts it: Linux queu
 When the holder exits, the kernel removes the name and then resets every queued connection ([android-4.9-q](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#520), [android-mainline](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#665)).
 The waiter's read then fails with `ECONNRESET`, and it binds the name itself.
 While waiting, the daemon sends a structured nonfatal report (`control.instance.wait`) with the holder's pid and uid from `SO_PEERCRED`.
-The wait has no timeout.
-A holder that never exits keeps the new daemon waiting until Kotlin stops it, and Kotlin's kill policy then ends the waiting daemon, which has no state to leave behind.
+The wait has no timeout, but it also ends when the controller goes away.
+While waiting, the daemon watches its control connection for the read side closing without reading it, so the commands queued there stay untouched.
+Linux reports `EPOLLRDHUP` once the controller shuts down its sending side, which is how Kotlin stops a daemon, and also `EPOLLHUP` once the controller's socket is closed, which includes the app process dying ([android-4.9-q `unix_shutdown`](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#2571), [poll](https://android.googlesource.com/kernel/common/+/f9b8314c64640cd10c7b14ce9d2a11a0dc02a941/net/unix/af_unix.c#2656); [android-mainline `unix_shutdown`](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#3225), [poll](https://android.googlesource.com/kernel/common/+/7bc51f7f363cfc872c01ec9c767ce7bb50effc8a/net/unix/af_unix.c#3371)).
+The daemon watches a duplicate of the descriptor, which gets its own epoll registration, so it can clear the readiness that each arriving command raises without disturbing the control loop's registration.
+When the read side closes, the daemon stops waiting and exits as on a controller EOF, before it has built any state or run any queued command.
+So a holder that never exits keeps the new daemon only until Kotlin stops it or the app process dies.
+If the watch itself cannot be set up, that is a guard failure.
 
 If the guard cannot be taken, the daemon sends a structured nonfatal report (`control.instance`), closes its controller connection the same way as at normal shutdown so that the report reaches the app first, and exits without building any state or running a command.
 Running without the guard would let the handoff race come back silently.
