@@ -289,3 +289,19 @@ succeeds. Until then a delete lost in the overrun can stay stale. A failed
 resync does not end the monitor call, because the app does not restart a
 monitor that ended while routing still depends on it. Losing the controller
 still ends the call.
+
+The event stream can also end, which an overrun never does.
+netlink-proto ends it and closes the socket on any receive error other than `ENOBUFS`, after delivering the notifications it already read.
+On this listen-only socket such an error can only be one the kernel set on every listener of a group after failing to build a notification for it, such as `EMSGSIZE` or `ENOMEM`, so notifications were lost as in an overrun.
+The same failure with `ENOBUFS` arrives as an overrun.
+The kernel returns the error before notifications still queued on the socket, which close with it, so the monitor runs the same staged resync: it opens a new subscription, reads the dump, and sends the replacing snapshot.
+A stream end that recovers this way reports nothing, like a recovered overrun.
+
+Unlike after an overrun, no old subscription is left to keep feeding deltas or to deliver the event a retry would wait for.
+If opening the new subscription or reading the dump fails, the monitor ends the call with a terminal error instead of keeping a view that can only go stale.
+Its context names the failed step: `neighbour.events.resubscribe` for the subscription and `neighbour.resync` for the dump.
+The app reports that error once and still does not restart the monitor.
+
+A new socket starts without a pending error, and neither opening it nor reading the dump raises a neighbour or link notification.
+A new subscription's stream therefore ends again only after the kernel fails another notification.
+The monitor resyncs once for each such end, with no cap, backoff, or timer, because each end is a lost notification the app would otherwise miss, and each resync costs one dump, as after an overrun.
