@@ -31,7 +31,7 @@ zxing-core = "com.google.zxing:core:3.5.4"
 
 [plugins]
 android-application = "com.android.application:9.5.3"
-compose-compiler = "org.jetbrains.kotlin.plugin.compose:2.4.21"
+compose-compiler = "org.jetbrains.kotlin.plugin.compose:2.5.0"
 crashlytics = "com.google.firebase.crashlytics:3.0.8"
 google-services = "com.google.gms.google-services:4.6.0"
 kotlin-parcelize = "org.jetbrains.kotlin.plugin.parcelize:2.4.21"
