@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Contributed by: eduardofortunato569@gmail.com -->
 <resources>
+  <string name="app_name">VPN Hotspot</string>
   <string name="title_repeater">Repetidor</string>
   <string name="title_tethering">Compartilhamento de internet</string>
   <string name="title_clients">Clientes</string>
   <string name="title_settings">Configurações</string>
   <string name="action_bar_up_description">Navegar para cima</string>
+  <string name="repeater_frequency">%s MHz</string>
   <string name="repeater_features">Recursos compatíveis:</string>
   <string name="repeater_feature_set_vendor_elements">Definir elementos do fornecedor</string>
   <string name="repeater_feature_group_client_removal">Remover cliente</string>
   <string name="repeater_feature_pcc_mode">Modo de compatibilidade WPA3-SAE</string>
+  <string name="repeater_feature_wifi_direct_r2">WPA3-SAE</string>
   <string name="repeater_wps">WPS (inseguro)</string>
   <string name="repeater_wps_dialog_title">Digite o PIN</string>
   <string name="repeater_wps_dialog_pbc">Botão WPS</string>
@@ -18,8 +21,12 @@
   <string name="repeater_wps_failure">Não foi possível iniciar o WPS (motivo: %s)</string>
   <string name="repeater_configure_failure">Não foi encontrada uma configuração válida. Por favor, inicie o repetidor primeiro.</string>
   <string name="repeater_configuration_method">Método de configuração</string>
+  <string name="repeater_configuration_method_framework">Framework</string>
+  <string name="repeater_configuration_method_supplicant">Supplicant</string>
   <string name="repeater_configuration_method_framework_summary">Cria a rede pelas APIs do framework Android. Algumas restrições do framework ainda se aplicam</string>
   <string name="repeater_configuration_method_supplicant_summary">Cria a rede diretamente por &lt;tt&gt;wpa_supplicant&lt;/tt&gt;. O Android pode manter a rede no armazenamento do sistema.&lt;br&gt;Versão do Supplicant: %s</string>
+  <string name="repeater_channel_unsupported">%s não é compatível com o método de configuração atual</string>
+  <string name="repeater_security_unsupported">Este tipo de segurança não é compatível com o repetidor neste dispositivo</string>
   <string name="repeater_clean_pog_failure">Falha ao remover grupo P2P redundante (motivo: %s)</string>
   <string name="repeater_p2p_unavailable">Wi‑Fi Direct indisponível, ative o Wi‑Fi</string>
   <string name="repeater_p2p_unavailable_enable">Ativar</string>
@@ -44,6 +51,7 @@
   <string name="tethering_temp_hotspot_failure_tethering_disallowed">tethering não permitido</string>
   <string name="tethering_watch_reconnect">Monitorar reconexão</string>
   <string name="tethering_manage">Gerenciar tethering do sistema…</string>
+  <string name="tethering_manage_unavailable">As configurações de tethering do sistema estão indisponíveis neste dispositivo</string>
   <string name="tethering_manage_offload_enabled">Por favor, desative a Aceleração de hardware de tethering nas configurações de desenvolvedor caso o VPN Hotspot não funcionar corretamente.</string>
   <string name="tethering_manage_usb">Tethering USB</string>
   <string name="tethering_manage_wifi">Ponto de acesso Wi-Fi</string>
@@ -54,6 +62,7 @@
   <string name="tether_type_ncm">Tethering USB NCM</string>
   <string name="tether_type_wigig">Tethering WiGig</string>
   <string name="tether_type_virtual">Tethering virtual</string>
+  <string name="tether_error_message">%1$s: %2$s</string>
   <string name="tethering_manage_wifi_info">%1$s MHz, canal %2$s, largura %3$s</string>
   <string name="tethering_manage_wifi_info_timeout_enabled">%4$s: Wi\u2011Fi %5$s, %1$s MHz, canal %2$s,
         largura %3$s, tempo ocioso em %6$s</string>
@@ -84,6 +93,7 @@
   <string name="tethering_manage_wifi_feature_band_supported">suporte à banda %s</string>
   <string name="tethering_manage_wifi_feature_ieee80211be">Soft AP 802.11be</string>
   <string name="tethering_manage_wifi_feature_wpa3_owe_transition">transição WPA3-OWE</string>
+  <string name="tethering_manage_wifi_feature_wpa3_owe">WPA3-OWE</string>
   <string name="tethering_manage_wifi_feature_mlo">operação multilink</string>
   <string name="tethering_manage_wifi_no_features">Nenhuma</string>
   <string name="tethering_manage_wifi_client_blocked">Bloqueado %1$s: %2$s</string>
@@ -176,6 +186,7 @@
   <string name="softap_disconnect_reason_mac_address_exists_in_mbss">endereço MAC já existe no MBSS</string>
   <string name="softap_disconnect_reason_mesh_channel_switch_regulatory_required">mudança de canal mesh devido a requisitos regulamentares</string>
   <string name="softap_disconnect_reason_mesh_channel_switch_unspecified">mudança de canal mesh por motivo não especificado</string>
+  <string name="routing_multiple_ipv4_addresses">%1$s tem vários endereços IPv4 (%2$s), então o roteamento não pode iniciar.</string>
   <string name="tethering_static_ip">IP Estático</string>
   <string name="tethering_static_ip_help">Digite um endereço IPv4 ou IPv6 por linha. Adicione /prefix quando necessário, por exemplo 10.0.0.1/24 ou fd00::1/64. Sem /prefix, o endereço é adicionado como um único host.</string>
   <string name="connected_state_incomplete">" (conectando)"</string>
@@ -194,6 +205,11 @@
   <string name="clients_stats_title">Estatísticas de %1$s</string>
   <string name="clients_stats_empty">Nenhum tráfego registrado</string>
   <string name="clients_stats_since">Desde %1$s</string>
+  <string name="clients_stats_ipv4">IPv4</string>
+  <string name="clients_stats_dns">DNS</string>
+  <string name="clients_stats_nat66_tcp">NAT66 TCP</string>
+  <string name="clients_stats_nat66_udp">NAT66 UDP</string>
+  <string name="clients_stats_nat66_icmpv6">NAT66 ICMPv6</string>
   <plurals name="clients_stats_connections">
     <item quantity="one">: %1$s conexão</item>
     <item quantity="other">: %1$s conexões</item>
@@ -294,15 +310,21 @@
   <string name="configuration_invalid">Configuração possivelmente inválida</string>
   <string name="configuration_share">Compartilhar via Código QR</string>
   <string name="configuration_rejected">O sistema Android recusa essa configuração. (olhe o logcat)</string>
+  <string name="configuration_input_length">%1$d/%2$d</string>
   <string name="wifi_ssid">Nome da rede</string>
   <string name="wifi_ssid_toggle_hex">Alternar exibição hexadecimal</string>
   <string name="wifi_ssid_help">SSID do hotspot em UTF-8.</string>
   <string name="wifi_ssid_invalid_utf8">UTF-8 inválido</string>
   <string name="wifi_security">Segurança</string>
   <string name="wifi_security_open">Aberta</string>
+  <string name="wifi_security_wpa2_psk">WPA2-PSK</string>
   <string name="wifi_security_wpa3_sae_transition">Modo de transição WPA3-SAE</string>
+  <string name="wifi_security_wpa3_sae">WPA3-SAE</string>
   <string name="wifi_security_wpa3_owe_transition">Transição WPA3-OWE</string>
+  <string name="wifi_security_wpa3_owe">WPA3-OWE</string>
+  <string name="wifi_security_wpa2_personal">WPA2-Personal</string>
   <string name="wifi_security_wpa3_personal_transition">Modo de compatibilidade WPA3-Personal</string>
+  <string name="wifi_security_wpa3_personal">WPA3-Personal</string>
   <string name="wifi_password">Senha</string>
   <string name="wifi_password_show">Mostrar senha</string>
   <string name="wifi_password_hide">Ocultar senha</string>
@@ -314,6 +336,7 @@
   <string name="wifi_hotspot_timeout">Tempo inativo</string>
   <string name="wifi_hotspot_timeout_help">Configure quanto tempo aguardar sem dispositivos conectados antes do desligamento automático.&lt;br&gt;&lt;br&gt;Padrão: %s</string>
   <string name="wifi_hotspot_timeout_default">Tempo inativo padrão: %s</string>
+  <string name="wifi_hotspot_timeout_milliseconds">ms</string>
   <string name="wifi_hotspot_ap_band_title">Banda do ponto de acesso</string>
   <string name="wifi_hotspot_ap_channel_band_title">Canal/banda do AP</string>
   <string name="wifi_hotspot_ap_channel_band_help">Uma banda ou canal incompatível pode fazer o hotspot falhar ao iniciar.</string>
@@ -323,6 +346,7 @@
   <string name="wifi_band_optimization_help">Permite que o Android otimize as configurações de banda, como adicionar a banda de 2.4 GHz por coexistência ou restrições de código de país.</string>
   <string name="wifi_ap_choose_disabled">Desativado</string>
   <string name="wifi_ap_choose_G">%s GHz</string>
+  <string name="wifi_ap_choose_G_short">%s GHz</string>
   <string name="wifi_hotspot_acs_channel_2g">Canais permitidos 2.4 GHz ACS</string>
   <string name="wifi_hotspot_acs_channel_5g">Canais permitidos 5 GHz ACS</string>
   <string name="wifi_hotspot_acs_channel_6g">Canais permitidos 6 GHz ACS</string>
@@ -331,7 +355,17 @@
   <string name="wifi_hotspot_max_channel_bandwidth_help">Limita a largura do canal do Soft AP. Auto permite que o Android use a largura máxima possível no dispositivo.</string>
   <string name="wifi_channel_width_auto">Automático</string>
   <string name="wifi_channel_width_invalid">Inválido</string>
+  <string name="wifi_channel_width_mhz">%d MHz</string>
+  <string name="wifi_channel_width_20mhz_no_ht">20 MHz (sem HT)</string>
+  <string name="wifi_channel_width_160mhz_80_plus_80">160 MHz (80 + 80 MHz)</string>
+  <string name="wifi_standard_generation">Wi\u2011Fi %d</string>
   <string name="wifi_standard_legacy">Wi‑Fi legado</string>
+  <string name="wifi_standard_wigig">WiGig</string>
+  <string name="wifi_p2p_connection_info_separator">,\u0020</string>
+  <string name="wifi_p2p_connection_info_nss">%1$d\u00d7%2$d</string>
+  <string name="wifi_p2p_connection_info_tx_nss">Tx%d</string>
+  <string name="wifi_p2p_connection_info_rx_nss">Rx%d</string>
+  <string name="wifi_p2p_connection_info_tx_rx_nss">Tx%1$d/Rx%2$d</string>
   <string name="wifi_hotspot_access_control_title">Controle de acesso</string>
   <string name="wifi_hotspot_ap_advanced_title">Opções avançadas</string>
   <string name="wifi_advanced_mac_address_title">Endereço MAC</string>
