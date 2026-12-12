@@ -297,13 +297,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "nfq-updated"
+name = "nfq"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eb9c59b2563daf4d6b38520cee60f086a2e1da1d29e73c00ef714f69d29d5a5"
+checksum = "b36d0d229b49eb06057d61a09d7bcba023e31920530ddd00031d6ce6d256ccfe"
 dependencies = [
  "bytes",
  "libc",
+ "rustix",
  "zerocopy",
 ]
 
@@ -660,7 +661,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "libc",
- "nfq-updated",
+ "nfq",
  "nix",
  "prost",
  "prost-build",
