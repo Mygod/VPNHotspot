@@ -356,7 +356,7 @@
   <string name="wifi_hotspot_ap_advanced_title">高级选项</string>
   <string name="wifi_advanced_mac_address_title">MAC 地址</string>
   <string name="wifi_mac_address_persistent_randomization">固定随机：%s</string>
-  <string name="wifi_mac_address_non_persistent_randomization">非持久随机化</string>
+  <string name="wifi_mac_address_non_persistent_randomization">每次随机化</string>
   <string name="wifi_mac_address_help">配置 AP 的 BSSID 和 MAC 随机化。Android 会拒绝全零、组播和广播 BSSID。只有在停用 MAC 随机化时，才会使用明确的 BSSID。</string>
   <string name="wifi_p2p_mac_address_help">选择 Supplicant 模式是保留稳定的 MAC 地址，还是请求非持久随机化。</string>
   <string name="wifi_advanced_mac_address_persistent_randomized">固定随机 MAC 地址</string>
