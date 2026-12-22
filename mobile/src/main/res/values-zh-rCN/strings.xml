@@ -255,7 +255,7 @@
   <string name="settings_service_wifi_lock_low_latency_summary">针对游戏或虚拟现实等延迟敏感用途优化。可能会降低电池续航、吞吐量、Wi‑Fi 扫描频率、漫游质量和定位精度。需要硬件支持，并且此应用需在屏幕开启时位于前台运行。</string>
   <string name="settings_service_upstream">上游网络接口</string>
   <string name="settings_service_upstream_auto">自动检测系统 VPN</string>
-  <string name="settings_upstream_fallback">备用上游接口</string>
+  <string name="settings_upstream_fallback">备备用上游接口</string>
   <string name="settings_upstream_fallback_auto">自动检测系统默认网络</string>
   <string name="settings_upstream_current_summary">%1$s（当前：%2$s）</string>
   <string name="settings_service_clean">清理/重新应用路由规则</string>
@@ -265,7 +265,7 @@
   <string name="settings_misc">杂项</string>
   <string name="settings_help">帮助</string>
   <string name="settings_misc_logcat">导出调试信息</string>
-  <string name="settings_misc_logcat_summary">非常有用，哇哦</string>
+  <string name="settings_misc_logcat_summary">这种非常有用哇</string>
   <string name="settings_misc_source">GitHub 项目主页</string>
   <string name="settings_misc_source_summary">阅读使用手册、给项目点 Star、提交 Issue 和参与贡献</string>
   <string name="oss_license_title">开源许可证</string>
