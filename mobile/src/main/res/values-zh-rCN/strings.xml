@@ -26,12 +26,12 @@
   <string name="repeater_configuration_method_supplicant_summary">直接通过 &lt;tt&gt;wpa_supplicant&lt;/tt&gt; 创建网络。Android 可能会将该网络保留在系统存储中。&lt;br&gt;Supplicant 版本：%s</string>
   <string name="repeater_channel_unsupported">当前配置方式不支持 %s</string>
   <string name="repeater_security_unsupported">此设备上的中继不支持该安全类型</string>
-  <string name="repeater_clean_pog_failure">删除多余 P2P 组群失败（原因：%s）</string>
+  <string name="repeater_clean_pog_failure">删除多余 P2P 群组失败（原因：%s）</string>
   <string name="repeater_p2p_unavailable">WLAN 直连不可用，请启用 WLAN</string>
   <string name="repeater_p2p_unavailable_enable">启用</string>
-  <string name="repeater_create_group_failure">创建 P2P 组群失败（原因：%s）</string>
-  <string name="repeater_remove_group_failure">关闭 P2P 组群失败（原因：%s）</string>
-  <string name="repeater_remove_old_group_failure">关闭残留的旧 P2P 组群失败（原因：%s）</string>
+  <string name="repeater_create_group_failure">创建 P2P 群组失败（原因：%s）</string>
+  <string name="repeater_remove_group_failure">关闭 P2P 群组失败（原因：%s）</string>
+  <string name="repeater_remove_old_group_failure">关闭残留的旧 P2P 群组失败（原因：%s）</string>
   <string name="repeater_set_vendor_elements_failure">设置供应商特定元素失败（原因：%s）</string>
   <string name="repeater_failure_reason_error">内部错误</string>
   <string name="repeater_failure_reason_p2p_unsupported">不支持 WLAN 直连</string>
