@@ -265,9 +265,14 @@
   <string name="settings_misc">杂项</string>
   <string name="settings_help">帮助</string>
   <string name="settings_misc_logcat">导出调试信息</string>
-  <string name="settings_misc_logcat_summary">这种非常有用哇</string>
+  <string name="settings_misc_logcat_summary">这个非常有用哇</string>
   <string name="settings_misc_source">GitHub 项目主页</string>
   <string name="settings_misc_source_summary">阅读使用手册、给项目点 Star、提交 Issue 和参与贡献</string>
+  <string name="back_button_content_description">返回</string>
+  <string name="license_content_error">获取许可证时出错。</string>
+  <string name="license_is_loading">许可证信息加载中。</string>
+  <string name="license_list_is_loading">许可证列表加载中。</string>
+  <string name="no_licenses_available">此应用没有任何开源许可证。</string>
   <string name="oss_license_title">开源许可证</string>
   <string name="preferences_license_summary">开源软件的许可证详情</string>
   <string name="settings_misc_donate">捐款</string>
