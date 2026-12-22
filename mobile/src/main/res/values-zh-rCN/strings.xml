@@ -356,7 +356,7 @@
   <string name="wifi_hotspot_ap_advanced_title">高级选项</string>
   <string name="wifi_advanced_mac_address_title">MAC 地址</string>
   <string name="wifi_mac_address_persistent_randomization">固定随机：%s</string>
-  <string name="wifi_mac_address_non_persistent_randomization">每次随机化</string>
+  <string name="wifi_mac_address_non_persistent_randomization">非持久随机化</string>
   <string name="wifi_mac_address_help">配置 AP 的 BSSID 和 MAC 随机化。Android 会拒绝全零、组播和广播 BSSID。只有在停用 MAC 随机化时，才会使用明确的 BSSID。</string>
   <string name="wifi_p2p_mac_address_help">选择 Supplicant 模式是保留稳定的 MAC 地址，还是请求非持久随机化。</string>
   <string name="wifi_advanced_mac_address_persistent_randomized">固定随机 MAC 地址</string>
@@ -370,11 +370,11 @@
   <string name="wifi_client_user_control_help">关闭：不在阻止列表中的任何客户端都可用正确凭据连接，直到热点满员；允许列表不起作用。开启：Android 使用允许列表和阻止列表来接受、拒绝或要求批准客户端连接。允许列表中的客户端会自动接受；两个列表都不在的客户端会被拒绝并上报，以便之后添加。需要支持强制断开客户端；否则热点可能无法启动。</string>
   <string name="wifi_allowed_list">设备白名单</string>
   <string name="wifi_client_lists_overlap_error">一个 MAC 地址同时存在于两个客户端列表中</string>
-  <string name="wifi_mac_randomization_none">不随机化</string>
+  <string name="wifi_mac_randomization_none">固定 MAC 地址</string>
   <string name="wifi_mac_randomization_none_help">使用出厂或明确配置的 AP MAC 地址。</string>
   <string name="wifi_mac_randomization_persistent">固定随机 MAC 地址</string>
   <string name="wifi_mac_randomization_persistent_help">生成按 SSID 保留的随机 AP MAC 地址，只要 SSID 保持不变就会继续使用。</string>
-  <string name="wifi_mac_randomization_non_persistent">每次随机 MAC 地址</string>
+  <string name="wifi_mac_randomization_non_persistent">随机 MAC 地址</string>
   <string name="wifi_mac_randomization_non_persistent_help">每次重新启用 AP 时生成随机 AP MAC 地址。</string>
   <string name="wifi_bridged_mode_opportunistic_shutdown">桥接模式空闲自动关闭</string>
   <string name="wifi_bridged_mode_opportunistic_shutdown_help">在桥接 AP 模式下，Android 可以在桥接超时后关闭空闲的 AP 实例：%s</string>
