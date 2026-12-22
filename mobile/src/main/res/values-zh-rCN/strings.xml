@@ -26,12 +26,12 @@
   <string name="repeater_configuration_method_supplicant_summary">直接通过 &lt;tt&gt;wpa_supplicant&lt;/tt&gt; 创建网络。Android 可能会将该网络保留在系统存储中。&lt;br&gt;Supplicant 版本：%s</string>
   <string name="repeater_channel_unsupported">当前配置方式不支持 %s</string>
   <string name="repeater_security_unsupported">此设备上的中继不支持该安全类型</string>
-  <string name="repeater_clean_pog_failure">删除多余 P2P 群组失败（原因：%s）</string>
+  <string name="repeater_clean_pog_failure">删除多余 P2P 组群失败（原因：%s）</string>
   <string name="repeater_p2p_unavailable">WLAN 直连不可用，请启用 WLAN</string>
   <string name="repeater_p2p_unavailable_enable">启用</string>
-  <string name="repeater_create_group_failure">创建 P2P 群组失败（原因：%s）</string>
-  <string name="repeater_remove_group_failure">关闭 P2P 群组失败（原因：%s）</string>
-  <string name="repeater_remove_old_group_failure">关闭残留的旧 P2P 群组失败（原因：%s）</string>
+  <string name="repeater_create_group_failure">创建 P2P 组群失败（原因：%s）</string>
+  <string name="repeater_remove_group_failure">关闭 P2P 组群失败（原因：%s）</string>
+  <string name="repeater_remove_old_group_failure">关闭残留的旧 P2P 组群失败（原因：%s）</string>
   <string name="repeater_set_vendor_elements_failure">设置供应商特定元素失败（原因：%s）</string>
   <string name="repeater_failure_reason_error">内部错误</string>
   <string name="repeater_failure_reason_p2p_unsupported">不支持 WLAN 直连</string>
@@ -184,9 +184,9 @@
   <string name="routing_multiple_ipv4_addresses">%1$s 有多个 IPv4 地址（%2$s），无法启动路由。</string>
   <string name="tethering_static_ip">静态 IP</string>
   <string name="tethering_static_ip_help">每行输入一个 IPv4 或 IPv6 地址。需要时添加 /prefix，例如 10.0.0.1/24 或 fd00::1/64。没有 /prefix 时，该地址会作为单个 host 添加。</string>
-  <string name="connected_state_incomplete">（正在连接）</string>
-  <string name="connected_state_valid">（已连接）</string>
-  <string name="connected_state_failed">（已断开）</string>
+  <string name="connected_state_incomplete">（正在解析）</string>
+  <string name="connected_state_valid">（可达）</string>
+  <string name="connected_state_failed">（无法解析）</string>
   <string name="clients_empty">无设备连接</string>
   <string name="clients_popup_nickname">昵称…</string>
   <string name="clients_nickname_hint">昵称</string>
@@ -206,21 +206,21 @@
   <string name="clients_stats_nat66_udp">NAT66 UDP</string>
   <string name="clients_stats_nat66_icmpv6">NAT66 ICMPv6</string>
   <plurals name="clients_stats_connections">
-    <item quantity="other">: %1$s 连接</item>
+    <item quantity="other">：%1$s 个连接</item>
   </plurals>
   <string name="clients_stats_sent_bytes">\n已发送 %1$s</string>
   <string name="clients_stats_received_bytes">\n已接收 %1$s</string>
   <plurals name="clients_stats_dns_queries">
-    <item quantity="other">\n已发送 %1$s 查询, %2$s</item>
+    <item quantity="other">\n已发送 %1$s 次查询，%2$s</item>
   </plurals>
   <plurals name="clients_stats_dns_responses">
-    <item quantity="other">\n已接收 %1$s 响应, %2$s</item>
+    <item quantity="other">\n已接收 %1$s 次响应，%2$s</item>
   </plurals>
   <plurals name="clients_stats_message_2">
-    <item quantity="other">\n已发送 %1$s 数据包, %2$s</item>
+    <item quantity="other">\n已发送 %1$s 个数据包，%2$s</item>
   </plurals>
   <plurals name="clients_stats_message_3">
-    <item quantity="other">\n已接收 %1$s 数据包, %2$s</item>
+    <item quantity="other">\n已接收 %1$s 个数据包，%2$s</item>
   </plurals>
   <string name="settings_upstream">上游</string>
   <string name="settings_downstream">下游</string>
@@ -276,8 +276,8 @@
   <string name="oss_license_title">开源许可证</string>
   <string name="preferences_license_summary">开源软件的许可证详情</string>
   <string name="settings_misc_donate">捐款</string>
-  <string name="settings_misc_donate_summary">请给我钱</string>
-  <string name="notification_tethering_title">VPN 共享已启用</string>
+  <string name="settings_misc_donate_summary">我很爱钱</string>
+  <string name="notification_tethering_title">VPN 共享</string>
   <string name="notification_channel_tethering">VPN 共享服务</string>
   <string name="notification_channel_monitor">监视不活跃接口</string>
   <plurals name="notification_connected_devices">
@@ -337,7 +337,7 @@
   <string name="wifi_hotspot_acs_channel_5g">允许的 5 GHz ACS 信道</string>
   <string name="wifi_hotspot_acs_channel_6g">允许的 6 GHz ACS 信道</string>
   <string name="wifi_hotspot_acs_channel_help">此频段中允许用于自动信道选择的信道编号。输入逗号分隔的信道或范围，例如 &lt;tt&gt;1,6,11&lt;/tt&gt; 或 &lt;tt&gt;36-48,149-161&lt;/tt&gt;。留空可允许该频段中的所有信道。需要 ACS offload 支持；否则 Android 会忽略此设置。</string>
-  <string name="wifi_hotspot_max_channel_bandwidth">最大频宽</string>
+  <string name="wifi_hotspot_max_channel_bandwidth">最大带宽</string>
   <string name="wifi_hotspot_max_channel_bandwidth_help">限制 Soft AP 信道带宽。选择“自动”时，Android 会使用设备可实现的最大带宽。</string>
   <string name="wifi_channel_width_auto">自动</string>
   <string name="wifi_channel_width_invalid">无效</string>
@@ -355,11 +355,11 @@
   <string name="wifi_hotspot_access_control_title">访问控制</string>
   <string name="wifi_hotspot_ap_advanced_title">高级选项</string>
   <string name="wifi_advanced_mac_address_title">MAC 地址</string>
-  <string name="wifi_mac_address_persistent_randomization">持久随机化：%s</string>
-  <string name="wifi_mac_address_non_persistent_randomization">非持久随机化</string>
+  <string name="wifi_mac_address_persistent_randomization">固定随机：%s</string>
+  <string name="wifi_mac_address_non_persistent_randomization">每次随机化</string>
   <string name="wifi_mac_address_help">配置 AP 的 BSSID 和 MAC 随机化。Android 会拒绝全零、组播和广播 BSSID。只有在停用 MAC 随机化时，才会使用明确的 BSSID。</string>
   <string name="wifi_p2p_mac_address_help">选择 Supplicant 模式是保留稳定的 MAC 地址，还是请求非持久随机化。</string>
-  <string name="wifi_advanced_mac_address_persistent_randomized">持久性随机 MAC 地址</string>
+  <string name="wifi_advanced_mac_address_persistent_randomized">固定随机 MAC 地址</string>
   <string name="wifi_hidden_network">隐藏的网络</string>
   <string name="wifi_hidden_network_help">不广播 SSID</string>
   <string name="wifi_max_clients">允许连接设备数上限</string>
@@ -370,11 +370,11 @@
   <string name="wifi_client_user_control_help">关闭：不在阻止列表中的任何客户端都可用正确凭据连接，直到热点满员；允许列表不起作用。开启：Android 使用允许列表和阻止列表来接受、拒绝或要求批准客户端连接。允许列表中的客户端会自动接受；两个列表都不在的客户端会被拒绝并上报，以便之后添加。需要支持强制断开客户端；否则热点可能无法启动。</string>
   <string name="wifi_allowed_list">设备白名单</string>
   <string name="wifi_client_lists_overlap_error">一个 MAC 地址同时存在于两个客户端列表中</string>
-  <string name="wifi_mac_randomization_none">固定 MAC 地址</string>
+  <string name="wifi_mac_randomization_none">不随机化</string>
   <string name="wifi_mac_randomization_none_help">使用出厂或明确配置的 AP MAC 地址。</string>
   <string name="wifi_mac_randomization_persistent">固定随机 MAC 地址</string>
   <string name="wifi_mac_randomization_persistent_help">生成按 SSID 保留的随机 AP MAC 地址，只要 SSID 保持不变就会继续使用。</string>
-  <string name="wifi_mac_randomization_non_persistent">随机 MAC 地址</string>
+  <string name="wifi_mac_randomization_non_persistent">每次随机 MAC 地址</string>
   <string name="wifi_mac_randomization_non_persistent_help">每次重新启用 AP 时生成随机 AP MAC 地址。</string>
   <string name="wifi_bridged_mode_opportunistic_shutdown">桥接模式空闲自动关闭</string>
   <string name="wifi_bridged_mode_opportunistic_shutdown_help">在桥接 AP 模式下，Android 可以在桥接超时后关闭空闲的 AP 实例：%s</string>
